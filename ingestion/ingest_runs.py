@@ -78,6 +78,10 @@ def _shape_error(obj):
         ):
             return f"{field} must be null or an ISO-8601 timestamp string"
 
+    command = obj.get("command")
+    if command is not None and not isinstance(command, str):
+        return "command must be a string or null"
+
     outcome = obj.get("outcome")
     if outcome is not None and not isinstance(outcome, str):
         return "outcome must be a string or null"
