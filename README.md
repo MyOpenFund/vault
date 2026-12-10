@@ -41,8 +41,8 @@ collection mixing corpora must put `corpus` in its point ids**.
 | `postgres` | the vault itself (PostgreSQL 16) | internal only (publishable on one interface — see [Access & roles](#access--roles)) |
 | `ingestion` | one-shot manifest → Postgres sync, central-bank corpus | — |
 | `ingestion-company` | the same image, `CORPUS=company`, over a copy of the company data root (profile `company`: `docker compose run --rm ingestion-company`, or `COMPOSE_PROFILES=company` — see [Deploy notes](#deploy-notes-2026-11-documents-contract)) | — |
-| `api` | FastAPI read API | 8000 |
-| `metabase` | dashboards over the vault | 3000 |
+| `api` | FastAPI read API | 8000, on `127.0.0.1` unless `API_BIND_ADDR` is set — see [Access & roles](#access--roles) |
+| `metabase` | dashboards over the vault | 3000, on `127.0.0.1` unless `METABASE_BIND_ADDR` is set — see [Access & roles](#access--roles) |
 
 ## Schema
 
@@ -605,6 +605,16 @@ all-zeroes wildcard and never a bind-address-less `5432:5432`: Docker publishes 
 *ahead of* the host firewall, so that value is the whole access control. A unit test fails the
 build if either form appears. Off-host clients land on the image's `scram-sha-256` rule (its
 `pg_hba` trusts only the container's own loopback) and must connect as one of the two roles.
+
+**Publishing the API and Metabase.** The same DNAT rule holds for the two UIs, so `compose.yaml`
+publishes them on the loopback by default: `"${API_BIND_ADDR:-127.0.0.1}:8000:8000"` and
+`"${METABASE_BIND_ADDR:-127.0.0.1}:3000:3000"`. To reach one from another machine, set its variable
+to one specific interface address (`API_BIND_ADDR=<tailnet-ip>`, `METABASE_BIND_ADDR=<tailnet-ip>`)
+in the host's `.env`, never the all-zeroes wildcard. A unit test fails the build if any published
+port lacks a bind-address variable defaulting to `127.0.0.1`. A deployment that reached either UI
+from another machine through the old all-interfaces mapping must set the variable before pulling.
+Metabase mounts no data directory (its application database is Postgres): `METABASE_DATA_DIR` is no
+longer read and can be dropped from the host's `.env`.
 
 TLS is deliberately not configured: the only off-host transport is a tailnet, which is already
 authenticated and encrypted. If Postgres ever has to be reachable outside it, `sslmode=require`

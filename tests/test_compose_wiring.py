@@ -15,6 +15,8 @@ publishes on the loopback with no `.env` but `.env.example`.
 import re
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parent.parent
 COMPOSE = (ROOT / "compose.yaml").read_text()
 ENV_EXAMPLE = (ROOT / ".env.example").read_text()
@@ -33,6 +35,45 @@ def test_postgres_is_published_on_one_interface_never_on_all_of_them():
     assert "0.0.0.0" not in COMPOSE and "0.0.0.0" not in ENV_EXAMPLE
     # a bind-address-less mapping publishes on every interface, firewall included
     assert not re.search(r'^\s*-\s*"?\d*:?5432:5432"?\s*$', COMPOSE, re.M)
+
+
+# Every published port, not only Postgres: Docker publishes by DNAT ahead of
+# the host firewall, so a bind-address-less mapping is reachable from every
+# network the host sits on. The api and Metabase bind to the loopback by
+# default; a deployment widens one on purpose by setting its *_BIND_ADDR.
+PUBLISHED_PORTS = {
+    "api": '"${API_BIND_ADDR:-127.0.0.1}:8000:8000"',
+    "metabase": '"${METABASE_BIND_ADDR:-127.0.0.1}:3000:3000"',
+}
+
+
+@pytest.mark.parametrize("service, mapping", sorted(PUBLISHED_PORTS.items()))
+def test_each_ui_port_is_bound_to_the_loopback_by_default(service, mapping):
+    assert f"- {mapping}" in service_block(service)
+
+
+def test_no_port_is_published_without_a_bind_address():
+    # Any `- [host:]port:port` or `- port` line, commented or not, quoted or not:
+    # every mapping must lead with an interface address (a ${..._BIND_ADDR:-...}).
+    mappings = re.findall(r'^\s*#?\s*-\s*"?([^"\s]*:\d+(?::\d+)?|\d+)"?\s*$', COMPOSE, re.M)
+    port_mappings = [m for m in mappings if re.search(r":\d+$|^\d+$", m)]
+    assert port_mappings, "no port mapping found in compose.yaml"
+    for mapping in port_mappings:
+        assert re.match(r"^\$\{[A-Z_]+_BIND_ADDR:-127\.0\.0\.1\}:", mapping), mapping
+
+
+def test_env_example_documents_the_ui_bind_addresses():
+    for var in ("API_BIND_ADDR", "METABASE_BIND_ADDR"):
+        assert f"\n#{var}=127.0.0.1" in ENV_EXAMPLE, var
+
+
+def test_metabase_mounts_no_unused_data_dir():
+    # Metabase's application database is Postgres (MB_DB_TYPE), so a
+    # /metabase-data mount is never read, and a required variable for it
+    # only makes every compose command fail on a fresh host.
+    assert "METABASE_DATA_DIR" not in COMPOSE and "METABASE_DATA_DIR" not in ENV_EXAMPLE
+    assert "/metabase-data" not in COMPOSE
+    assert "MB_DB_TYPE: postgres" in service_block("metabase")
 
 
 def test_only_the_ingestion_services_still_use_the_superuser():

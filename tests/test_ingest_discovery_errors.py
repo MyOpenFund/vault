@@ -229,3 +229,49 @@ def test_shrink_guard():  # U11 — pure decision function
     assert ide.should_replace(file_rows=60, held_rows=100, min_retain_fraction=0.5) is True
     assert ide.should_replace(file_rows=1, held_rows=100, min_retain_fraction=0.0) is True
     assert ide.should_replace(file_rows=5, held_rows=0, min_retain_fraction=0.5) is True
+
+
+# A NUL (\u0000) or a lone surrogate anywhere in a line cannot be stored: Postgres
+# TEXT rejects NUL ("A string literal cannot contain NUL characters"), JSONB rejects
+# the \u0000 escape, and a lone surrogate cannot be encoded to UTF-8. The trail is
+# append-only, so such a line would fail the run every night forever: it is
+# skipped and counted with the other rejected lines instead.
+@pytest.mark.parametrize("field, value", [
+    ("error", "ReadTimeout: bad\u0000byte"),
+    ("url", "https://x/\u0000"),
+    ("context", "list\u0000ing"),
+    ("error", "ReadTimeout: lone \ud800 surrogate"),
+    ("url", "https://x/\udfff"),
+    ("note", "extra \u0000 value"),
+    ("note", {"nested": ["deep\u0000"]}),
+    ("note", "extra \udc00 value"),
+    ("key\u0000name", "extra key"),
+    ("error", {"structured": "x\ud800"}),
+])
+def test_nul_or_lone_surrogate_rejects_the_line(field, value):
+    counters = {}
+    obj = {"bank": "ecb", "context": "c", "url": "https://x", "error": "A: b"}
+    obj[field] = value
+    line = json.dumps(obj)  # ensure_ascii: the file carries the \uXXXX escape
+    rec = ide.parse_error_line(line, "f", 1, RUN_TS, "central-bank", counters)
+    assert rec is None
+    assert counters["invalid_lines"] == 1
+
+
+def test_a_valid_surrogate_pair_is_still_accepted():
+    # "😀" in JSON is one real character (U+1F600), not a lone surrogate.
+    line = '{"bank": "ecb", "url": "https://x", "error": "A: smile \\ud83d\\ude00"}'
+    rec = ide.parse_error_line(line, "f", 1, RUN_TS, "central-bank")
+    assert rec is not None and rec["error"] == "A: smile \U0001F600"
+
+
+def test_nul_line_is_skipped_and_counted_while_good_lines_load(tmp_path):
+    p = tmp_path / "discovery_errors.jsonl"
+    p.write_text(
+        '{"bank": "ecb", "url": "https://x/a", "error": "A: ok"}\n'
+        '{"bank": "ecb", "url": "https://x/b", "error": "A: bad \\u0000 byte"}\n'
+    )
+    counters = {}
+    rows = ide.load_error_rows(p, RUN_TS, "central-bank", counters)
+    assert [r[5] for r in rows] == ["https://x/a"]
+    assert counters["invalid_lines"] == 1

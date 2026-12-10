@@ -216,3 +216,18 @@ def test_duplicate_run_id_without_counters_does_not_raise(tmp_path):
     p.write_text(make_line() + "\n" + make_line() + "\n")
     rows = load_run_rows(str(p), "central-bank")
     assert len(rows) == 1
+
+
+def test_non_string_command_is_rejected_on_shape():
+    # `command` reaches a TEXT column: a list would be stored silently as the
+    # Postgres array literal {cb,run}. Rejected like the other bad field types.
+    assert parse_run_line(make_line(command=["cb", "run"]), "runs.jsonl", 1, "central-bank") is None
+    assert parse_run_line(make_line(command={"name": "run"}), "runs.jsonl", 1, "central-bank") is None
+    assert parse_run_line(make_line(command=3), "runs.jsonl", 1, "central-bank") is None
+
+
+def test_null_or_absent_command_is_still_accepted():
+    assert parse_run_line(make_line(command=None), "runs.jsonl", 1, "central-bank") is not None
+    obj = json.loads(make_line())
+    del obj["command"]
+    assert parse_run_line(json.dumps(obj), "runs.jsonl", 1, "central-bank") is not None

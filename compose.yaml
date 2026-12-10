@@ -65,10 +65,13 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+    # Loopback by default, like every published port here: Docker publishes
+    # by DNAT ahead of the host firewall. To reach the UI from another machine,
+    # set METABASE_BIND_ADDR to one specific interface address (the tailnet IP)
+    # in the deployment's .env. No data-dir mount: the application database
+    # is Postgres (MB_DB_* above).
     ports:
-      - 3000:3000
-    volumes:
-      - ${METABASE_DATA_DIR:?set it in .env — see .env.example}:/metabase-data
+      - "${METABASE_BIND_ADDR:-127.0.0.1}:3000:3000"
     restart: unless-stopped
   ingestion:
     build:
@@ -191,8 +194,10 @@ services:
       CORPUS_ROOTS: ${CORPUS_ROOTS:-central-bank=/cbdata}
     volumes:
       - ${CENTRAL_BANK_DATA_DIR:?set it in .env — see .env.example}:/cbdata:ro   # the central-bank data root (holds raw/), for file downloads
+    # Loopback by default (see metabase): API_BIND_ADDR in the deployment's
+    # .env widens it to one specific interface address.
     ports:
-      - "8000:8000"
+      - "${API_BIND_ADDR:-127.0.0.1}:8000:8000"
     depends_on:
       postgres:
         condition: service_healthy

@@ -171,6 +171,26 @@ ON CONFLICT (fingerprint) DO UPDATE SET
 
 HELD_ROWS_SQL = "SELECT count(*) FROM discovery_errors WHERE corpus = %s"
 
+# A NUL or a lone UTF-16 surrogate cannot be stored anywhere in a row: Postgres
+# TEXT rejects NUL ("A string literal cannot contain NUL"), JSONB rejects the
+# \u0000 escape, and a lone surrogate cannot be encoded to UTF-8. The trail is
+# append-only, so one such line would fail the run every night forever.
+UNSTORABLE_CHAR_RE = re.compile("[\x00\ud800-\udfff]")
+
+
+def _has_unstorable_char(value):
+    """True when a string anywhere in `value` (dict keys included) holds a NUL
+    or a lone surrogate. A valid surrogate pair in the JSON text decodes to one
+    real character, so it never matches."""
+    if isinstance(value, str):
+        return UNSTORABLE_CHAR_RE.search(value) is not None
+    if isinstance(value, dict):
+        return any(_has_unstorable_char(k) or _has_unstorable_char(v)
+                   for k, v in value.items())
+    if isinstance(value, list):
+        return any(_has_unstorable_char(v) for v in value)
+    return False
+
 
 def split_error(raw):
     """('ReadTimeout: pool timed out') -> ('ReadTimeout', full message).
@@ -221,6 +241,13 @@ def parse_error_line(line, source_file, line_num, run_ts, default_corpus,
         return None
     if not isinstance(obj, dict):
         log.warning(f"Skipping non-object line ({source_file}:{line_num})")
+        _count(counters, "invalid_lines")
+        return None
+    if _has_unstorable_char(obj):
+        log.warning(
+            f"Skipping line ({source_file}:{line_num}): it holds a NUL or a "
+            "lone surrogate, which Postgres cannot store"
+        )
         _count(counters, "invalid_lines")
         return None
     url = obj.get("url")

@@ -3,9 +3,9 @@
 The unit test next door pins the literal text of `compose.yaml`; this one pins
 what Docker actually makes of it. It is the only place that proves the three
 things a text assertion cannot: that the file still parses after the healthcheck
-and `DATABASE_URL` edits, that the repo as committed publishes nothing on the
-host, and — by uncommenting them into a scratch copy — that the two commented
-`ports:` lines an operator is told to enable are valid YAML in the right place
+and `DATABASE_URL` edits, that the repo as committed publishes no database
+port and nothing on every interface, and — by uncommenting them into a scratch
+copy — that the two commented `ports:` lines an operator is told to enable are valid YAML in the right place
 and resolve to the loopback rather than to every interface.
 """
 import json
@@ -88,13 +88,21 @@ def test_uncommenting_the_block_publishes_on_the_loopback_by_default(
 
 
 @pytest.mark.parametrize("variant", ["as_committed", "with_the_port_published"])
-def test_postgres_is_never_published_on_every_interface(variant, request):
-    # Scoped to postgres deliberately. The api (8000) and metabase (3000) are
-    # published on every interface by design — they are the vault's UIs, and
-    # they are not a superuser-capable SQL port.
-    for port in request.getfixturevalue(variant)["services"]["postgres"].get("ports", []):
-        assert port.get("host_ip") not in ("0.0.0.0", "", None), \
-            f"postgres publishes on every interface: {port}"
+def test_no_service_is_published_on_every_interface(variant, request):
+    # Every service, not only postgres: Docker publishes by DNAT ahead of the
+    # host firewall, so a port without a host_ip is reachable from every
+    # network the host sits on — the api and Metabase included.
+    for name, service in request.getfixturevalue(variant)["services"].items():
+        for port in service.get("ports", []):
+            assert port.get("host_ip") not in ("0.0.0.0", "", None), \
+                f"{name} publishes on every interface: {port}"
+
+
+def test_the_ui_ports_publish_on_the_loopback_by_default(as_committed):
+    # No API_BIND_ADDR / METABASE_BIND_ADDR in .env.example (only commented),
+    # so the ${...:-127.0.0.1} defaults are what a fresh deployment gets.
+    assert published(as_committed, "api") == [("127.0.0.1", "8000", "8000")]
+    assert published(as_committed, "metabase") == [("127.0.0.1", "3000", "3000")]
 
 
 def test_the_api_connects_as_the_readonly_role(as_committed):
