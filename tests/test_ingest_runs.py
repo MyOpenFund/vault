@@ -268,7 +268,7 @@ def test_valid_surrogate_pair_is_still_accepted():
 
 
 def test_impossible_timestamp_skips_and_counts():
-    # Matches ISO8601_PREFIX_RE, but no such date or time exists.
+    # Well-formed, but no such date or time exists.
     assert _rejected(make_line(finished_at="2026-13-45T99:99:99"))
 
 
@@ -339,3 +339,32 @@ def test_timestamp_python_accepts_but_postgres_rejects_skips_and_counts(stamp):
 def test_timestamp_postgres_accepts_is_still_accepted(stamp):
     assert parse_run_line(make_line(started_at=stamp), "runs.jsonl", 1,
                           "central-bank") is not None
+
+
+@pytest.mark.parametrize("stamp", [
+    # A fractional offset, even a zero one.
+    "2026-08-31T02:00:00+01:00:00.000000",
+    # Offset minutes or seconds of 60 or more (Python normalises them).
+    "2026-08-31T02:00:00+01:60",
+    "2026-08-31T02:00:00+00:90",
+    "2026-08-31T02:00:00+01:00:60",
+    # Forms only Python 3.13's lenient parser takes.
+    "2026-08-31T02:00:400+01:00",
+    "2026-08-31T02:00:00:Z",
+    "2026-08-31T02:00:00TZ",
+    "2026-08-31T02:00:10:123956+00:00",
+    "2026-08-31T02:00:00+01.00",
+    "2026-08-31T02:00:00+091005",
+])
+def test_timestamp_outside_the_postgres_grammar_skips_and_counts(stamp):
+    assert _rejected(make_line(started_at=stamp))
+
+
+def test_producer_timestamp_forms_are_still_accepted():
+    now = datetime.now(timezone.utc)
+    for stamp in (now.isoformat(), now.isoformat(timespec="seconds"),
+                  now.replace(tzinfo=None).isoformat(),
+                  "2026-08-31T02:00:00+02:00", "2026-08-31T02:00:00+0200",
+                  "2026-08-31T02:00:00+02", "2026-08-31T02:00:00+01:00:30"):
+        assert parse_run_line(make_line(started_at=stamp), "runs.jsonl", 1,
+                              "central-bank") is not None, stamp

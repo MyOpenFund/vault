@@ -39,27 +39,27 @@ KNOWN_FIELDS = {
     "outcome", "exit_code", "totals", "sources", "corpus",
 }
 
-# ISO-8601 prefix: "YYYY-MM-DD" + ("T" or " ") + "HH:MM:SS". The prefix alone
-# lets an impossible "2026-13-45T99:99:99" through, which fails the batch
-# insert, so _shape_error also requires datetime.fromisoformat to parse it.
-ISO8601_PREFIX_RE = re.compile(r"^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}")
+# The ISO-8601 forms Postgres's timestamptz accepts, matched in full: date,
+# "T" or " ", HH:MM:SS, an optional fraction, then "Z" or an offset of hours
+# with optional MM or MM:SS (no fraction). datetime.fromisoformat alone lets
+# through strings Postgres rejects -- an impossible "2026-13-45T99:99:99",
+# offset minutes of 60 or more, a comma fraction, Python 3.13's lenient forms
+# such as "02:00:00TZ" -- each of which would fail the batch insert.
+ISO8601_RE = re.compile(
+    r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(\.\d+)?"
+    r"(Z|[+-]\d{2}(:?[0-5]\d|:[0-5]\d:[0-5]\d)?)?"
+)
 
 
 def _is_timestamp(value):
-    if not isinstance(value, str) or not ISO8601_PREFIX_RE.match(value):
-        return False
-    # fromisoformat accepts a few forms Postgres refuses: a comma before the
-    # fraction, an offset of 16 hours or more, a sub-second offset.
-    if "," in value:
+    if not isinstance(value, str) or not ISO8601_RE.fullmatch(value):
         return False
     try:
         offset = datetime.fromisoformat(value.replace("Z", "+00:00")).utcoffset()
     except ValueError:
         return False
-    if offset is not None and (abs(offset) >= timedelta(hours=16)
-                               or offset.microseconds):
-        return False
-    return True
+    # Postgres caps the offset below 16 hours.
+    return offset is None or abs(offset) < timedelta(hours=16)
 
 
 def _shape_error(obj):
