@@ -16,17 +16,21 @@ means every other re-offered row is a no-op update (no dead tuple written),
 not just a no-op on content.
 
 A missing file is a no-op (deployments without a producer). Corrupt lines are
-skipped with a warning. Unknown fields land in `extra` (JSONB).
+skipped with a warning and counted, including lines Postgres could not store
+(NUL, lone surrogate, NaN/Infinity, impossible timestamp, exit_code outside
+INTEGER): the file is append-only, so one such line would otherwise fail the
+ingest every night. Unknown fields land in `extra` (JSONB).
 """
 
 import json
 import logging
 import os
 import re
+from datetime import datetime
 
 from psycopg2.extras import execute_values
 
-from common import resolve_corpus
+from common import int4_or_none, resolve_corpus, unstorable_reason
 
 log = logging.getLogger("ingest_runs")
 
@@ -35,10 +39,20 @@ KNOWN_FIELDS = {
     "outcome", "exit_code", "totals", "sources", "corpus",
 }
 
-# Liberal ISO-8601 prefix: "YYYY-MM-DD" + ("T" or " ") + "HH:MM:SS". A prefix
-# match is intentionally enough — we're rejecting garbage like "never
-# o'clock", not fully validating a timestamp.
+# ISO-8601 prefix: "YYYY-MM-DD" + ("T" or " ") + "HH:MM:SS". The prefix alone
+# lets an impossible "2026-13-45T99:99:99" through, which fails the batch
+# insert, so _shape_error also requires datetime.fromisoformat to parse it.
 ISO8601_PREFIX_RE = re.compile(r"^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}")
+
+
+def _is_timestamp(value):
+    if not isinstance(value, str) or not ISO8601_PREFIX_RE.match(value):
+        return False
+    try:
+        datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    return True
 
 
 def _shape_error(obj):
@@ -65,17 +79,12 @@ def _shape_error(obj):
     if not isinstance(tool, str) or not tool:
         return "tool must be a non-empty string"
 
-    exit_code = obj.get("exit_code")
-    if exit_code is not None and (
-        isinstance(exit_code, bool) or not isinstance(exit_code, int)
-    ):
-        return "exit_code must be an int or null"
+    if not int4_or_none(obj.get("exit_code")):
+        return "exit_code must be null or an int in the INTEGER range"
 
     for field in ("started_at", "finished_at"):
         value = obj.get(field)
-        if value is not None and (
-            not isinstance(value, str) or not ISO8601_PREFIX_RE.match(value)
-        ):
+        if value is not None and not _is_timestamp(value):
             return f"{field} must be null or an ISO-8601 timestamp string"
 
     command = obj.get("command")
@@ -187,25 +196,35 @@ ON CONFLICT (run_id) DO UPDATE SET corpus = EXCLUDED.corpus
 """
 
 
+def _count(counters, key):
+    if counters is not None:
+        counters[key] = counters.get(key, 0) + 1
+
+
 def parse_run_line(line, source_file, line_num, default_corpus, counters=None):
     line = line.strip()
     if not line:
         return None
     try:
         obj = json.loads(line)
-    except json.JSONDecodeError as e:
-        log.warning(f"Skipping invalid line ({source_file}:{line_num}): {e}")
+    except (json.JSONDecodeError, ValueError, RecursionError) as e:
+        # ValueError: an integer literal over 4,300 digits; RecursionError: a
+        # line nested deeper than the decoder can follow.
+        log.warning(f"Skipping invalid line ({source_file}:{line_num}): {e!s:.200}")
+        _count(counters, "invalid_lines")
         return None
     run_id = obj.get("run_id") if isinstance(obj, dict) else None
     tool = obj.get("tool") if isinstance(obj, dict) else None
     if not run_id or not tool:
         log.warning(f"Skipping line without run_id/tool ({source_file}:{line_num})")
+        _count(counters, "invalid_lines")
         return None
-    shape_error = _shape_error(obj)
+    shape_error = _shape_error(obj) or unstorable_reason(obj)
     if shape_error:
         log.warning(
             f"Skipping invalid line ({source_file}:{line_num}): {shape_error}"
         )
+        _count(counters, "invalid_lines")
         return None
     corpus = resolve_corpus(obj.get("corpus"), default_corpus)
     if corpus is None:
@@ -281,8 +300,12 @@ def run(conn, data_dir, default_corpus):
     if not os.path.exists(path):
         log.info(f"No runs file at {path} — skipping")
         return 0
-    counters = {"corpus_conflict": 0, "duplicate_run_id": 0}
+    counters = {"corpus_conflict": 0, "duplicate_run_id": 0, "invalid_lines": 0}
     rows = load_run_rows(path, default_corpus, counters)
+    if counters["invalid_lines"]:
+        log.warning(
+            f"runs: skipped {counters['invalid_lines']} invalid line(s) in {path}"
+        )
     if counters["corpus_conflict"]:
         log.warning(
             f"runs: rejected {counters['corpus_conflict']} line(s) with a "

@@ -14,7 +14,10 @@ mounted by mistake is never relabeled as this one's.
 Guards: a missing file is a no-op (normal on deployments without a cadence
 producer); an existing file yielding zero valid rows does NOT replace the
 table (an implausible mass disappearance is treated as a torn input, not
-truth — same philosophy as ingest.py's sweep guard).
+truth — same philosophy as ingest.py's sweep guard). A line Postgres could
+not store (not an object, NUL, lone surrogate, NaN/Infinity, a non-numeric or
+out-of-range INTEGER field) is skipped with a warning and counted, so it
+cannot fail the run.
 
 The watchdog's private state file (cadence_state.jsonl) never enters the
 vault; ingest.py excludes both basenames from the documents manifest scan.
@@ -26,7 +29,7 @@ import os
 
 from psycopg2.extras import execute_values
 
-from common import resolve_corpus
+from common import INT4_MAX, INT4_MIN, resolve_corpus, unstorable_reason
 
 log = logging.getLogger("ingest_cadence")
 
@@ -57,6 +60,27 @@ CREATE TABLE IF NOT EXISTS cadence (
 );
 """
 
+# Fields stored in INTEGER columns. A value Postgres cannot cast ("soon", a
+# list, a bool, NaN, a number outside the INTEGER range) fails the whole batch.
+INTEGER_FIELDS = ("interval_days", "days_until", "expected_per_year", "n_3y")
+
+
+def _integer_field_error(obj):
+    for field in INTEGER_FIELDS:
+        value = obj.get(field)
+        if value is None:
+            continue
+        if (isinstance(value, bool) or not isinstance(value, (int, float))
+                or not INT4_MIN <= value <= INT4_MAX):
+            return f"{field} must be null or a number in the INTEGER range"
+    return None
+
+
+def _count(counters, key):
+    if counters is not None:
+        counters[key] = counters.get(key, 0) + 1
+
+
 INSERT_CADENCE_SQL = """
 INSERT INTO cadence (
     corpus, source_code, doc_type, last, interval_days, next_expected,
@@ -71,8 +95,20 @@ def parse_cadence_line(line, source_file, line_num, run_ts, default_corpus, coun
         return None
     try:
         obj = json.loads(line)
-    except json.JSONDecodeError as e:
-        log.warning(f"Skipping invalid line ({source_file}:{line_num}): {e}")
+    except (json.JSONDecodeError, ValueError, RecursionError) as e:
+        # ValueError: an integer literal over 4,300 digits; RecursionError: a
+        # line nested deeper than the decoder can follow.
+        log.warning(f"Skipping invalid line ({source_file}:{line_num}): {e!s:.200}")
+        _count(counters, "invalid_lines")
+        return None
+    if not isinstance(obj, dict):
+        log.warning(f"Skipping non-object line ({source_file}:{line_num})")
+        _count(counters, "invalid_lines")
+        return None
+    reason = unstorable_reason(obj) or _integer_field_error(obj)
+    if reason:
+        log.warning(f"Skipping line ({source_file}:{line_num}): {reason}")
+        _count(counters, "invalid_lines")
         return None
 
     source_code = obj.get("source_code") or obj.get("bank_code")
@@ -118,12 +154,16 @@ def parse_cadence_line(line, source_file, line_num, run_ts, default_corpus, coun
 def load_cadence_rows(path, run_ts, default_corpus):
     """Parse every line of a cadence snapshot file into insert-ready rows."""
     rows = []
-    counters = {"corpus_conflict": 0}
+    counters = {"corpus_conflict": 0, "invalid_lines": 0}
     with open(path, "r", encoding="utf-8") as f:
         for i, line in enumerate(f, start=1):
             row = parse_cadence_line(line, path, i, run_ts, default_corpus, counters)
             if row:
                 rows.append(row)
+    if counters["invalid_lines"]:
+        log.warning(
+            f"Skipped {counters['invalid_lines']} invalid cadence line(s) in {path}"
+        )
     if counters["corpus_conflict"]:
         log.warning(
             f"Rejected {counters['corpus_conflict']} cadence line(s) with a "

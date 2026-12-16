@@ -275,3 +275,72 @@ def test_nul_line_is_skipped_and_counted_while_good_lines_load(tmp_path):
     rows = ide.load_error_rows(p, RUN_TS, "central-bank", counters)
     assert [r[5] for r in rows] == ["https://x/a"]
     assert counters["invalid_lines"] == 1
+
+
+# --- Unstorable values (review 2026-12-16, finding I5) ----------------------
+#
+# An http_status too large for its INTEGER column, a NaN/Infinity anywhere
+# (JSONB rejects it), an integer literal over 4,300 digits (ValueError) or a
+# line nested past the decoder's depth (RecursionError) failed the run; the
+# line is skipped and counted instead.
+
+
+def _disc_rejected(line):
+    counters = {}
+    rec = ide.parse_error_line(line, "f", 1, RUN_TS, "central-bank", counters)
+    return rec is None and counters.get("invalid_lines") == 1
+
+
+def _disc_line(**fields):
+    obj = {"bank": "ecb", "context": "c", "url": "https://x", "error": "A: b"}
+    obj.update(fields)
+    return json.dumps(obj)
+
+
+@pytest.mark.parametrize("status", [2**31, -(2**31) - 1, 2**40])
+def test_http_status_outside_int4_rejects_the_line(status):
+    assert _disc_rejected(_disc_line(http_status=status))
+
+
+def test_http_status_int4_bounds_and_non_int_are_still_accepted():
+    for status in (2**31 - 1, 404, "404", True):
+        rec = ide.parse_error_line(_disc_line(http_status=status), "f", 1,
+                                   RUN_TS, "central-bank")
+        assert rec is not None
+
+
+@pytest.mark.parametrize("fields", [
+    {"http_status": float("nan")},
+    {"note": float("inf")},
+    {"error": {"code": float("-inf")}},
+])
+def test_nan_or_infinity_rejects_the_line(fields):
+    assert _disc_rejected(_disc_line(**fields))
+
+
+def test_huge_integer_rejects_the_line():
+    line = _disc_line(http_status=0).replace('"http_status": 0',
+                                             '"http_status": ' + "9" * 5000)
+    assert _disc_rejected(line)
+
+
+def test_deeply_nested_line_rejects_the_line():
+    line = _disc_line(note=0).replace('"note": 0',
+                                      '"note": ' + "[" * 100000 + "]" * 100000)
+    assert _disc_rejected(line)
+
+
+def test_unstorable_values_skipped_while_good_lines_load(tmp_path):
+    p = tmp_path / "discovery_errors.jsonl"
+    p.write_text("\n".join([
+        _disc_line(url="https://x/a"),
+        _disc_line(url="https://x/b", http_status=2**40),
+        _disc_line(url="https://x/c", note=float("nan")),
+        _disc_line(url="https://x/d", http_status=0).replace(
+            '"http_status": 0', '"http_status": ' + "9" * 5000),
+        _disc_line(url="https://x/e"),
+    ]) + "\n")
+    counters = {}
+    rows = ide.load_error_rows(str(p), RUN_TS, "central-bank", counters)
+    assert sorted(r[5] for r in rows) == ["https://x/a", "https://x/e"]
+    assert counters["invalid_lines"] == 3
