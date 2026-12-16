@@ -1,6 +1,8 @@
 import json
 from datetime import datetime, timezone
 
+import pytest
+
 from ingest_runs import parse_run_line, load_run_rows
 
 
@@ -315,3 +317,25 @@ def test_unstorable_lines_skipped_valid_lines_still_load(tmp_path):
     rows = load_run_rows(str(p), "central-bank", counters)
     assert [r[0] for r in rows] == ["11111111-1111-1111-1111-111111111111", "2" * 36]
     assert counters["invalid_lines"] == 5
+
+
+@pytest.mark.parametrize("stamp", [
+    "2026-08-31T02:00:00+16:00",    # Postgres caps the offset below 16 hours
+    "2026-08-31T02:00:00+23:00",
+    "2026-08-31T02:00:00-16:00",
+    "2026-08-31T02:00:00,5",        # comma decimal separator
+    "2026-08-31T02:00:00+01:00:00.5",  # sub-second offset
+])
+def test_timestamp_python_accepts_but_postgres_rejects_skips_and_counts(stamp):
+    assert _rejected(make_line(started_at=stamp))
+
+
+@pytest.mark.parametrize("stamp", [
+    "2026-08-31T02:00:00+15:59",
+    "2026-08-31T02:00:00-15:59",
+    "2026-08-31T02:00:00.5Z",
+    "2026-08-31 02:00:00",
+])
+def test_timestamp_postgres_accepts_is_still_accepted(stamp):
+    assert parse_run_line(make_line(started_at=stamp), "runs.jsonl", 1,
+                          "central-bank") is not None

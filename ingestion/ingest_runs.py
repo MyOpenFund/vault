@@ -26,7 +26,7 @@ import json
 import logging
 import os
 import re
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from psycopg2.extras import execute_values
 
@@ -48,9 +48,16 @@ ISO8601_PREFIX_RE = re.compile(r"^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}")
 def _is_timestamp(value):
     if not isinstance(value, str) or not ISO8601_PREFIX_RE.match(value):
         return False
+    # fromisoformat accepts a few forms Postgres refuses: a comma before the
+    # fraction, an offset of 16 hours or more, a sub-second offset.
+    if "," in value:
+        return False
     try:
-        datetime.fromisoformat(value.replace("Z", "+00:00"))
+        offset = datetime.fromisoformat(value.replace("Z", "+00:00")).utcoffset()
     except ValueError:
+        return False
+    if offset is not None and (abs(offset) >= timedelta(hours=16)
+                               or offset.microseconds):
         return False
     return True
 
