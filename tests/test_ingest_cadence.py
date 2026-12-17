@@ -154,3 +154,69 @@ def test_load_cadence_rows_summarises_rejections(tmp_path, caplog):
         rows = load_cadence_rows(str(p), RUN_TS, CORPUS)
     assert [r[1] for r in rows] == ["fr"]
     assert any("Rejected 2 cadence line(s)" in r.getMessage() for r in caplog.records)
+
+
+# --- Unstorable lines (review 2026-12-16, finding I5) -----------------------
+#
+# Each of these lines raised past the JSONDecodeError handler or failed the
+# batch insert, so one of them in the file failed the ingest. They are skipped
+# and counted instead; the exit code is unchanged.
+
+
+def _rejected(line):
+    counters = {}
+    row = parse_cadence_line(line, "c", 1, RUN_TS, CORPUS, counters)
+    return row is None and counters.get("invalid_lines") == 1
+
+
+@pytest.mark.parametrize("line", ["[1, 2]", '"text"', "42", "null"])
+def test_non_object_line_skips_and_counts(line):
+    assert _rejected(line)
+
+
+def test_nul_skips_and_counts():
+    assert _rejected(make_line(status="over\u0000due"))
+    assert _rejected(make_line(note={"deep": ["x\u0000"]}))
+
+
+def test_lone_surrogate_skips_and_counts():
+    assert _rejected(make_line(status="overdue \udc00"))
+
+
+@pytest.mark.parametrize("field", ["interval_days", "days_until",
+                                   "expected_per_year", "n_3y"])
+@pytest.mark.parametrize("value", ["soon", True, [14], 2**40, float("nan")])
+def test_non_numeric_integer_column_skips_and_counts(field, value):
+    assert _rejected(make_line(**{field: value}))
+
+
+def test_nan_in_extra_skips_and_counts():
+    assert _rejected(make_line(score=float("inf")))
+
+
+def test_huge_integer_skips_and_counts():
+    line = make_line().replace('"n_3y": 78', '"n_3y": ' + "9" * 5000)
+    assert _rejected(line)
+
+
+def test_deeply_nested_line_skips_and_counts():
+    line = make_line().replace('"n_3y": 78', '"n_3y": 78, "deep": '
+                               + "[" * 100000 + "]" * 100000)
+    assert _rejected(line)
+
+
+def test_unstorable_lines_skipped_valid_lines_still_load(tmp_path, caplog):
+    p = tmp_path / "cadence.jsonl"
+    p.write_text("\n".join([
+        make_line(),
+        "[1, 2]",
+        make_line(bank_code="b1", status="x\u0000"),
+        make_line(bank_code="b2", interval_days="soon"),
+        make_line(bank_code="b3").replace('"n_3y": 78', '"n_3y": ' + "9" * 5000),
+        make_line(bank_code="fr"),
+    ]) + "\n")
+    with caplog.at_level(logging.WARNING, logger="ingest_cadence"):
+        rows = load_cadence_rows(str(p), RUN_TS, CORPUS)
+    assert [r[1] for r in rows] == ["us", "fr"]
+    assert any("Skipped 4 invalid cadence line(s)" in r.getMessage()
+               for r in caplog.records)

@@ -1,6 +1,8 @@
 import json
 from datetime import datetime, timezone
 
+import pytest
+
 from ingest_runs import parse_run_line, load_run_rows
 
 
@@ -231,3 +233,138 @@ def test_null_or_absent_command_is_still_accepted():
     obj = json.loads(make_line())
     del obj["command"]
     assert parse_run_line(json.dumps(obj), "runs.jsonl", 1, "central-bank") is not None
+
+
+# --- Unstorable lines (review 2026-12-16, finding A) ------------------------
+#
+# Each of these lines is JSON-valid and passed the shape check, then failed the
+# batch insert (or the decoder raised past the JSONDecodeError handler): one
+# such line in the append-only file failed the ingest every night and skipped
+# the discovery-errors pass after it. They are skipped and counted instead.
+
+
+def _rejected(line):
+    counters = {}
+    row = parse_run_line(line, "runs.jsonl", 1, "central-bank", counters)
+    return row is None and counters.get("invalid_lines") == 1
+
+
+def test_nul_in_nested_error_sample_skips_and_counts():
+    sources = [{"source_code": "us", "error_samples": ["bad\u0000byte"]}]
+    assert _rejected(make_line(sources=sources))
+
+
+def test_nul_in_command_skips_and_counts():
+    assert _rejected(make_line(command="dis\u0000cover"))
+
+
+def test_lone_surrogate_in_outcome_skips_and_counts():
+    assert _rejected(make_line(outcome="ok \ud800"))
+
+
+def test_valid_surrogate_pair_is_still_accepted():
+    assert parse_run_line(make_line(outcome="ok \U0001F600"), "runs.jsonl", 1,
+                          "central-bank") is not None
+
+
+def test_impossible_timestamp_skips_and_counts():
+    # Well-formed, but no such date or time exists.
+    assert _rejected(make_line(finished_at="2026-13-45T99:99:99"))
+
+
+def test_exit_code_outside_int4_skips_and_counts():
+    assert _rejected(make_line(exit_code=2**40))
+    assert _rejected(make_line(exit_code=-(2**31) - 1))
+
+
+def test_exit_code_int4_bounds_are_accepted():
+    for code in (2**31 - 1, -(2**31)):
+        assert parse_run_line(make_line(exit_code=code), "runs.jsonl", 1,
+                              "central-bank") is not None
+
+
+def test_nan_or_infinity_anywhere_skips_and_counts():
+    assert _rejected(make_line(totals={"docs_seen": float("nan")}))
+    assert _rejected(make_line(host=float("inf")))
+    sources = [{"source_code": "us", "docs_seen": float("-inf")}]
+    assert _rejected(make_line(sources=sources))
+
+
+def test_huge_integer_skips_and_counts():
+    # Python refuses to decode an integer literal over 4,300 digits with a
+    # ValueError, which is not a JSONDecodeError.
+    line = make_line().replace('"exit_code": 0', '"exit_code": ' + "9" * 5000)
+    assert _rejected(line)
+
+
+def test_deeply_nested_line_skips_and_counts():
+    line = make_line().replace('"totals": {', '"deep": ' + "[" * 100000
+                               + "]" * 100000 + ', "totals": {')
+    assert _rejected(line)
+
+
+def test_unstorable_lines_skipped_valid_lines_still_load(tmp_path):
+    p = tmp_path / "runs.jsonl"
+    bad = [
+        make_line(run_id="b1", sources=[{"error_samples": ["x\u0000"]}]),
+        make_line(run_id="b2", finished_at="2026-13-45T99:99:99"),
+        make_line(run_id="b3", exit_code=2**40),
+        make_line(run_id="b4", totals={"n": float("nan")}),
+        make_line(run_id="b5").replace('"exit_code": 0', '"exit_code": ' + "9" * 5000),
+    ]
+    p.write_text("\n".join([make_line()] + bad + [make_line(run_id="2" * 36)]) + "\n")
+    counters = {}
+    rows = load_run_rows(str(p), "central-bank", counters)
+    assert [r[0] for r in rows] == ["11111111-1111-1111-1111-111111111111", "2" * 36]
+    assert counters["invalid_lines"] == 5
+
+
+@pytest.mark.parametrize("stamp", [
+    "2026-08-31T02:00:00+16:00",    # Postgres caps the offset below 16 hours
+    "2026-08-31T02:00:00+23:00",
+    "2026-08-31T02:00:00-16:00",
+    "2026-08-31T02:00:00,5",        # comma decimal separator
+    "2026-08-31T02:00:00+01:00:00.5",  # sub-second offset
+])
+def test_timestamp_python_accepts_but_postgres_rejects_skips_and_counts(stamp):
+    assert _rejected(make_line(started_at=stamp))
+
+
+@pytest.mark.parametrize("stamp", [
+    "2026-08-31T02:00:00+15:59",
+    "2026-08-31T02:00:00-15:59",
+    "2026-08-31T02:00:00.5Z",
+    "2026-08-31 02:00:00",
+])
+def test_timestamp_postgres_accepts_is_still_accepted(stamp):
+    assert parse_run_line(make_line(started_at=stamp), "runs.jsonl", 1,
+                          "central-bank") is not None
+
+
+@pytest.mark.parametrize("stamp", [
+    # A fractional offset, even a zero one.
+    "2026-08-31T02:00:00+01:00:00.000000",
+    # Offset minutes or seconds of 60 or more (Python normalises them).
+    "2026-08-31T02:00:00+01:60",
+    "2026-08-31T02:00:00+00:90",
+    "2026-08-31T02:00:00+01:00:60",
+    # Forms only Python 3.13's lenient parser takes.
+    "2026-08-31T02:00:400+01:00",
+    "2026-08-31T02:00:00:Z",
+    "2026-08-31T02:00:00TZ",
+    "2026-08-31T02:00:10:123956+00:00",
+    "2026-08-31T02:00:00+01.00",
+    "2026-08-31T02:00:00+091005",
+])
+def test_timestamp_outside_the_postgres_grammar_skips_and_counts(stamp):
+    assert _rejected(make_line(started_at=stamp))
+
+
+def test_producer_timestamp_forms_are_still_accepted():
+    now = datetime.now(timezone.utc)
+    for stamp in (now.isoformat(), now.isoformat(timespec="seconds"),
+                  now.replace(tzinfo=None).isoformat(),
+                  "2026-08-31T02:00:00+02:00", "2026-08-31T02:00:00+0200",
+                  "2026-08-31T02:00:00+02", "2026-08-31T02:00:00+01:00:30"):
+        assert parse_run_line(make_line(started_at=stamp), "runs.jsonl", 1,
+                              "central-bank") is not None, stamp
