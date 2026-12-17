@@ -821,7 +821,9 @@ python -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
 
 Counts change with every branch; CI is the truth. The integration suite starts a
 throwaway `postgres:16` container per module, so it is skipped where docker is not
-available.
+available. It pulls `public.ecr.aws/docker/library/postgres:16` (the AWS public mirror of the
+Docker Official Image, same digest), as CI does; set `VAULT_IT_POSTGRES_IMAGE=postgres:16` to
+pull from Docker Hub instead.
 
 ## License
 

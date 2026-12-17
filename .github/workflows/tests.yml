@@ -17,19 +17,24 @@ jobs:
         run: pip install -r requirements-dev.txt
       - name: Unit tests
         run: python -m pytest tests/ -q
-      # The integration fixture starts one postgres:16 container per module and
+      # The integration fixture starts one Postgres container per module and
       # skips (rather than fails) when `docker run` times out, which is the
       # right fallback on a laptop but would hide a hung registry pull in CI.
       # Pull up front, retried, so a registry hiccup fails or heals here.
-      - name: Pre-pull postgres:16
+      # The image is postgres:16 from the AWS public mirror of the Docker
+      # Official Images (same digest as Docker Hub): anonymous Docker Hub pulls
+      # from runners are refused or rate-limited at times. It must equal
+      # POSTGRES_IMAGE_DEFAULT in tests/integration/conftest.py.
+      - name: Pre-pull the Postgres image
         env:
+          VAULT_IT_POSTGRES_IMAGE: public.ecr.aws/docker/library/postgres:16
           PULL_ATTEMPTS: "3"           # tries before the job fails
           PULL_TIMEOUT_SECONDS: "300"  # per try; a hung pull is killed and retried
           PULL_BACKOFF_SECONDS: "15"   # wait after try n: n * this
         run: |
           for attempt in $(seq 1 "$PULL_ATTEMPTS"); do
-            if timeout "$PULL_TIMEOUT_SECONDS" docker pull postgres:16; then exit 0; fi
-            echo "docker pull postgres:16 failed (attempt $attempt/$PULL_ATTEMPTS)"
+            if timeout "$PULL_TIMEOUT_SECONDS" docker pull "$VAULT_IT_POSTGRES_IMAGE"; then exit 0; fi
+            echo "docker pull $VAULT_IT_POSTGRES_IMAGE failed (attempt $attempt/$PULL_ATTEMPTS)"
             if [ "$attempt" -lt "$PULL_ATTEMPTS" ]; then sleep $((attempt * PULL_BACKOFF_SECONDS)); fi
           done
           exit 1
