@@ -1,17 +1,30 @@
-"""CI pre-pulls postgres:16, with retries, before the integration suite (Spec W19)."""
+"""CI pre-pulls the Postgres image, with retries, before the integration suite (Spec W19)."""
+import re
 from pathlib import Path
 
 WORKFLOW = (Path(__file__).resolve().parent.parent / ".github" / "workflows" / "tests.yml").read_text()
 
 
+CONFTEST = (Path(__file__).resolve().parent / "integration" / "conftest.py").read_text()
+
+
 def test_postgres_is_pulled_before_the_integration_tests():
-    pull = WORKFLOW.index("docker pull postgres:16")
+    pull = WORKFLOW.index('docker pull "$VAULT_IT_POSTGRES_IMAGE"')
     integration = WORKFLOW.index("-m integration")
     assert pull < integration
 
 
+def test_ci_pulls_the_image_the_fixture_starts_from_the_mirror():
+    """The pre-pull only helps if it pulls the fixture's default image; both
+    use the AWS public mirror of postgres:16, not anonymous Docker Hub."""
+    default = re.search(r'^POSTGRES_IMAGE_DEFAULT = "([^"]+)"$', CONFTEST, re.M).group(1)
+    assert default == "public.ecr.aws/docker/library/postgres:16"
+    assert f"VAULT_IT_POSTGRES_IMAGE: {default}\n" in WORKFLOW
+    assert '"postgres:16"' not in CONFTEST
+
+
 def test_the_pull_is_retried_and_bounded():
-    step = WORKFLOW[WORKFLOW.index("- name: Pre-pull postgres:16"):WORKFLOW.index("- name: Integration tests")]
+    step = WORKFLOW[WORKFLOW.index("- name: Pre-pull the Postgres image"):WORKFLOW.index("- name: Integration tests")]
     assert 'PULL_ATTEMPTS: "3"' in step
     assert 'timeout "$PULL_TIMEOUT_SECONDS"' in step
     assert step.rstrip().splitlines()[-1].strip() == "exit 1"  # all attempts failed -> job fails

@@ -1,4 +1,5 @@
 import json
+import os
 import subprocess
 import time
 import uuid
@@ -6,6 +7,13 @@ import uuid
 import pytest
 
 import psycopg2
+
+# The Postgres image the fixture starts: the Docker Official Image postgres:16
+# served by the AWS public mirror (same digest as Docker Hub), which anonymous
+# runners can pull without Docker Hub's limits. CI pre-pulls the same image.
+# VAULT_IT_POSTGRES_IMAGE overrides it, e.g. postgres:16 to pull from Docker Hub.
+POSTGRES_IMAGE_DEFAULT = "public.ecr.aws/docker/library/postgres:16"
+POSTGRES_IMAGE = os.environ.get("VAULT_IT_POSTGRES_IMAGE", "").strip() or POSTGRES_IMAGE_DEFAULT
 
 
 def docker_available():
@@ -32,13 +40,13 @@ def pg_url():
                 "-e", "POSTGRES_USER=docuser",
                 "-e", "POSTGRES_DB=documents",
                 "-p", "127.0.0.1:0:5432",
-                "postgres:16",
+                POSTGRES_IMAGE,
             ],
             check=True, capture_output=True, timeout=300,
         )
     except subprocess.TimeoutExpired:
         subprocess.run(["docker", "rm", "-f", name], capture_output=True)
-        pytest.skip("docker run timed out — image pull may be hung; pre-pull postgres:16")
+        pytest.skip(f"docker run timed out — image pull may be hung; pre-pull {POSTGRES_IMAGE}")
     try:
         url = None
         for _ in range(60):
