@@ -91,7 +91,7 @@ specification`, writing nothing.
 
 ### Table `cadence`
 
-Publication-cadence report, one row per `(corpus, source_code, doc_type)` series — the corpus producer's `data/cadence.jsonl` snapshot (a frozen 9-field contract) ingested by the service with full-replace semantics, scoped to the service's corpus. An empty snapshot never replaces existing rows (torn-input guard). `cadence_state.jsonl` is the producer's private state and is excluded from all vault ingestion, as is `cadence.jsonl` itself from the documents manifest scan. A snapshot line carrying a `corpus` field that contradicts the service's `CORPUS` is skipped with a WARNING (same rule as manifest lines): a foreign corpus's `cadence.jsonl` mounted by mistake is never relabeled as this one's, and a snapshot made only of such lines leaves the table untouched.
+Publication-cadence report, one row per `(corpus, source_code, doc_type)` series — the corpus producer's `data/cadence.jsonl` snapshot (a frozen 9-field contract) ingested by the service with full-replace semantics, scoped to the service's corpus. An empty snapshot never replaces existing rows (torn-input guard). `cadence_state.jsonl` is the producer's private state and is excluded from all vault ingestion, as is `cadence.jsonl` itself from the documents manifest scan. A snapshot line carrying a `corpus` field that contradicts the service's `CORPUS` is skipped with a WARNING (same rule as manifest lines): a foreign corpus's `cadence.jsonl` mounted by mistake is never relabeled as this one's, and a snapshot made only of such lines leaves the table untouched. A line that cannot be stored (bytes that are not UTF-8, a date that is not a real `YYYY-MM-DD`, a code or status that is not text, a number out of range) costs that line only: it is skipped with a WARNING and counted. So does a repeated series: its last line is kept.
 
 ### Table `runs`
 
@@ -101,7 +101,9 @@ runs.corpus IS NULL` — no stored column is ever rewritten, so producer-side
 file rotation is always safe; a stored row's `corpus` is rewritten only when
 it is NULL, a one-time repair of the rows ingested before the column
 existed). A `run_id` repeated
-inside one file keeps its first occurrence. Columns: `run_id` (PK), `tool`, `command`, `started_at`,
+inside one file keeps its first occurrence, and a line that cannot be stored
+(bytes that are not UTF-8, an impossible timestamp, …) is skipped with a
+WARNING and counted. Columns: `run_id` (PK), `tool`, `command`, `started_at`,
 `finished_at`, `outcome` (`ok` | `degraded` | `failed`), `exit_code`,
 `totals` (JSONB), `sources` (JSONB array of per-source stats incl. the
 `truncated` flag), `corpus`, `extra`. `corpus` is the ingesting service's

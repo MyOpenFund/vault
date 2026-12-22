@@ -33,7 +33,10 @@ from datetime import datetime, timezone
 
 from psycopg2.extras import execute_values
 
-from common import int4_or_none, resolve_corpus, unstorable_reason
+from common import (
+    int4_or_none, offset_storable, oversized_key_reason, resolve_corpus,
+    unstorable_reason,
+)
 
 log = logging.getLogger("ingest_discovery_errors")
 
@@ -195,6 +198,8 @@ def _parse_ts(value):
         ts = datetime.fromisoformat(value.replace("Z", "+00:00"))
     except ValueError:
         return None
+    if not offset_storable(ts):
+        return None
     return ts if ts.tzinfo else ts.replace(tzinfo=timezone.utc)
 
 
@@ -254,6 +259,13 @@ def parse_error_line(line, source_file, line_num, run_ts, default_corpus,
             )
             _count(counters, "invalid_lines")
             return None
+    source_code = obj.get("source_code") or obj.get("bank")
+    run_id = obj.get("run_id") if isinstance(obj.get("run_id"), str) else None
+    reason = oversized_key_reason(source_code) or oversized_key_reason(run_id)
+    if reason:
+        log.warning(f"Skipping line ({source_file}:{line_num}): {reason}")
+        _count(counters, "invalid_lines")
+        return None
     corpus = resolve_corpus(obj.get("corpus"), default_corpus)
     if corpus is None:
         log.warning(
@@ -292,14 +304,14 @@ def parse_error_line(line, source_file, line_num, run_ts, default_corpus,
     extra = {k: v for k, v in obj.items() if k not in KNOWN_FIELDS}
     return {
         "corpus": corpus,
-        "source_code": obj.get("source_code") or obj.get("bank"),
+        "source_code": source_code,
         "doc_type": obj.get("doc_type"),
         "context": obj.get("context"),
         "url": url,
         "error_class": error_class,
         "error": message,
         "http_status": http_status,
-        "run_id": obj.get("run_id") if isinstance(obj.get("run_id"), str) else None,
+        "run_id": run_id,
         "event_ts": event_ts or run_ts,
         "seen_at_is_ingestion_time": event_ts is None,
         "line_index": line_num,

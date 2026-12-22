@@ -368,3 +368,43 @@ def test_producer_timestamp_forms_are_still_accepted():
                   "2026-08-31T02:00:00+02", "2026-08-31T02:00:00+01:00:30"):
         assert parse_run_line(make_line(started_at=stamp), "runs.jsonl", 1,
                               "central-bank") is not None, stamp
+
+
+# --- One bad line costs one line (review 2026-12-21, I10) --------------------
+
+
+@pytest.mark.parametrize("raw", [
+    # os.write stopped inside "\u00e9" (disk full, power loss), then the next report.
+    '{"run_id": "cut", "tool": "t", "sources": [{"error_samples": ["d\u00e9'.encode()[:-1],
+    make_line(run_id="@").encode().replace(b"@", b"r\xff"),
+    make_line(run_id="cesu", command="@").encode().replace(b"@", b"\xed\xa0\x80"),
+    make_line(run_id="utf-16").encode("utf-16"),
+], ids=["cut-character", "stray-byte", "encoded-surrogate", "utf-16"])
+def test_undecodable_line_is_skipped_and_counted(tmp_path, raw):
+    path = tmp_path / "runs.jsonl"
+    good = make_line(run_id="good-2", sources=[{"source_code": "fr", "error_samples": ["d\u00e9lai"]}])
+    path.write_bytes(make_line(run_id="good-1").encode() + b"\n" + raw + b"\n"
+                     + json.dumps(json.loads(good), ensure_ascii=False).encode() + b"\n")
+    counters = {}
+    rows = load_run_rows(str(path), "central-bank", counters)
+    assert [r[0] for r in rows] == ["good-1", "good-2"]
+    assert json.loads(rows[1][8])[0]["error_samples"] == ["d\u00e9lai"]
+    assert counters["invalid_lines"] >= 1
+
+
+@pytest.mark.parametrize("stamp", [
+    "2026-08-31T02:00:00.123456\u0663\u0663+00:00",   # Python reads past them, Postgres does not
+    "2026-08-31T02:00:00." + "1" * 200,              # Postgres stops at about 128 characters
+])
+def test_timestamp_fraction_postgres_rejects_skips_and_counts(stamp):
+    assert _rejected(make_line(finished_at=stamp))
+
+
+def test_long_timestamp_fraction_is_still_accepted():
+    stamp = "2026-08-31T02:00:00.1234567890123+00:00"
+    assert parse_run_line(make_line(finished_at=stamp), "runs.jsonl", 1, "central-bank") is not None
+
+
+@pytest.mark.parametrize("field", ["run_id", "tool"])
+def test_key_too_long_for_the_index_skips_and_counts(field):
+    assert _rejected(make_line(**{field: "k" * 3000}))

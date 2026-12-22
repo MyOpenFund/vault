@@ -17,20 +17,24 @@ not just a no-op on content.
 
 A missing file is a no-op (deployments without a producer). Corrupt lines are
 skipped with a warning and counted, including lines Postgres could not store
-(NUL, lone surrogate, NaN/Infinity, impossible timestamp, exit_code outside
-INTEGER): the file is append-only, so one such line would otherwise fail the
-ingest every night. Unknown fields land in `extra` (JSONB).
+(a byte that is not UTF-8, NUL, lone surrogate, NaN/Infinity, impossible
+timestamp, exit_code outside INTEGER, a run_id or tool too long to index): the
+file is append-only, so one such line would otherwise fail the ingest every
+night. Unknown fields land in `extra` (JSONB).
 """
 
 import json
 import logging
 import os
 import re
-from datetime import datetime, timedelta
+from datetime import datetime
 
 from psycopg2.extras import execute_values
 
-from common import int4_or_none, resolve_corpus, unstorable_reason
+from common import (
+    int4_or_none, offset_storable, oversized_key_reason, resolve_corpus,
+    unstorable_reason,
+)
 
 log = logging.getLogger("ingest_runs")
 
@@ -44,10 +48,13 @@ KNOWN_FIELDS = {
 # with optional MM or MM:SS (no fraction). datetime.fromisoformat alone lets
 # through strings Postgres rejects -- an impossible "2026-13-45T99:99:99",
 # offset minutes of 60 or more, a comma fraction, Python 3.13's lenient forms
-# such as "02:00:00TZ" -- each of which would fail the batch insert.
+# such as "02:00:00TZ" -- each of which would fail the batch insert. So would
+# a non-ASCII digit (re.ASCII), or a fraction that takes the string past about
+# 120 characters (64 digits stay well under).
 ISO8601_RE = re.compile(
-    r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(\.\d+)?"
-    r"(Z|[+-]\d{2}(:?[0-5]\d|:[0-5]\d:[0-5]\d)?)?"
+    r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(\.\d{1,64})?"
+    r"(Z|[+-]\d{2}(:?[0-5]\d|:[0-5]\d:[0-5]\d)?)?",
+    re.ASCII,
 )
 
 
@@ -55,11 +62,10 @@ def _is_timestamp(value):
     if not isinstance(value, str) or not ISO8601_RE.fullmatch(value):
         return False
     try:
-        offset = datetime.fromisoformat(value.replace("Z", "+00:00")).utcoffset()
+        ts = datetime.fromisoformat(value.replace("Z", "+00:00"))
     except ValueError:
         return False
-    # Postgres caps the offset below 16 hours.
-    return offset is None or abs(offset) < timedelta(hours=16)
+    return offset_storable(ts)
 
 
 def _shape_error(obj):
@@ -227,7 +233,8 @@ def parse_run_line(line, source_file, line_num, default_corpus, counters=None):
         log.warning(f"Skipping line without run_id/tool ({source_file}:{line_num})")
         _count(counters, "invalid_lines")
         return None
-    shape_error = _shape_error(obj) or unstorable_reason(obj)
+    shape_error = (_shape_error(obj) or unstorable_reason(obj)
+                   or oversized_key_reason(run_id) or oversized_key_reason(tool))
     if shape_error:
         log.warning(
             f"Skipping invalid line ({source_file}:{line_num}): {shape_error}"
@@ -275,7 +282,10 @@ def load_run_rows(path, default_corpus, counters=None):
     rows = []
     seen = set()
     duplicates = 0
-    with open(path, "r", encoding="utf-8") as f:
+    # surrogateescape: a byte that is not UTF-8 (a write cut inside an accented
+    # letter) reaches the parser as a lone surrogate, so it costs its own line
+    # (unstorable_reason, or the JSON decoder) instead of failing the read.
+    with open(path, "r", encoding="utf-8", errors="surrogateescape") as f:
         for i, line in enumerate(f, start=1):
             row = parse_run_line(line, path, i, default_corpus, counters)
             if not row:

@@ -220,3 +220,69 @@ def test_unstorable_lines_skipped_valid_lines_still_load(tmp_path, caplog):
     assert [r[1] for r in rows] == ["us", "fr"]
     assert any("Skipped 4 invalid cadence line(s)" in r.getMessage()
                for r in caplog.records)
+
+
+# --- One bad line costs one line (review 2026-12-21, I10) --------------------
+#
+# Each of these still failed the whole run: a byte that is not UTF-8 raised
+# while the file was read, the others failed the batch insert.
+
+
+@pytest.mark.parametrize("raw", [
+    make_line(bank_code="@").encode().replace(b"@", b"f\xffr"),    # stray byte in a string
+    make_line(status="retard\u00e9").encode().split(b"\\")[0] + b"\xc3",   # cut inside an accented letter
+    make_line(bank_code="@").encode().replace(b"@", b"\xed\xa0\x80"),        # a surrogate, encoded
+    make_line().encode("utf-16"),
+], ids=["stray-byte", "cut-character", "encoded-surrogate", "utf-16"])
+def test_undecodable_line_is_skipped_and_counted(tmp_path, caplog, raw):
+    p = tmp_path / "cadence.jsonl"
+    p.write_bytes(make_line().encode() + b"\n" + raw + b"\n"
+                  + make_line(bank_code="fr", note="d\u00e9cal\u00e9").encode() + b"\n")
+    with caplog.at_level(logging.WARNING, logger="ingest_cadence"):
+        rows = load_cadence_rows(str(p), RUN_TS, CORPUS)
+    assert [r[1] for r in rows] == ["us", "fr"]
+    assert any("invalid cadence line(s)" in r.getMessage() for r in caplog.records)
+
+
+@pytest.mark.parametrize("field", ["last", "next_expected"])
+@pytest.mark.parametrize("value", [
+    "2026-13-45", "2026-02-30", "0000-01-01", "soon", " ", "2026-08", "2026-W31-6",
+    "\uff12\uff10\uff12\uff16-08-01",         # digits, but not ASCII ones
+    "yesterday", "infinity",                      # Postgres would store a date for these
+    20260801, 1.5, True, {"at": "2026-08-01"}, ["2026-08-01"],
+])
+def test_impossible_date_skips_and_counts(field, value):
+    assert _rejected(make_line(**{field: value}))
+
+
+@pytest.mark.parametrize("value", [None, ""])
+def test_absent_dates_are_still_null(value):
+    row = parse_cadence_line(make_line(last=value, next_expected=value), "c", 1, RUN_TS, CORPUS)
+    assert row[3] is None and row[5] is None
+
+
+@pytest.mark.parametrize("field", ["status", "doc_type", "bank_code", "source_code"])
+@pytest.mark.parametrize("value", [{"a": 1}, ["overdue"], [1, "a"], 5, True])
+def test_non_text_field_skips_and_counts(field, value):
+    assert _rejected(make_line(**{field: value}))
+
+
+@pytest.mark.parametrize("field", ["doc_type", "bank_code"])
+def test_key_too_long_for_the_index_skips_and_counts(field):
+    assert _rejected(make_line(**{field: "k" * 3000}))
+    assert _rejected(make_line(**{field: "\u00e9" * 1500}))   # 1,500 characters, 3,000 bytes
+
+
+def test_repeated_series_keeps_the_last_line(tmp_path, caplog):
+    p = tmp_path / "cadence.jsonl"
+    p.write_text("\n".join([
+        make_line(n_3y=78), make_line(doc_type="A1"), make_line(n_3y=79),
+        make_line(bank_code=None, source_code="us", n_3y=80),    # the same series, new key name
+        make_line(n_3y=81, last="2026-13-45"),                   # not a valid line: replaces nothing
+    ]) + "\n")
+    with caplog.at_level(logging.WARNING, logger="ingest_cadence"):
+        rows = load_cadence_rows(str(p), RUN_TS, CORPUS)
+    assert [(r[1], r[2], r[9]) for r in rows] == [("us", "C1", 80), ("us", "A1", 78)]
+    messages = [r.getMessage() for r in caplog.records]
+    assert any("cadence.jsonl:3" in m and "'us'" in m and "'C1'" in m for m in messages)
+    assert any("Dropped 2 cadence line(s)" in m for m in messages)
