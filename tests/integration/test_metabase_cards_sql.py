@@ -337,12 +337,12 @@ def test_q6_counts_crawler_runs_only(seeded_db):
         ("q6-rag-2", "data-orchestrator", 0,
          [{"source_code": "fr", "docs_seen": 9, "docs_failed": 7, "bad_content": 7}]),
     ]
-    for run_id, tool, days, sources in runs:
-        finished = now - timedelta(days=days)
-        _exec(seeded_db, "INSERT INTO runs (run_id, tool, command, corpus, started_at, finished_at, "
-                         "outcome, exit_code, sources) VALUES (%s, %s, 'x', 'q6-rag', %s, %s, "
-                         "'ok', 0, %s)", (run_id, tool, finished, finished, json.dumps(sources)))
     try:
+        for run_id, tool, days, sources in runs:
+            finished = now - timedelta(days=days)
+            _exec(seeded_db, "INSERT INTO runs (run_id, tool, command, corpus, started_at, finished_at, "
+                             "outcome, exit_code, sources) VALUES (%s, %s, 'x', 'q6-rag', %s, %s, "
+                             "'ok', 0, %s)", (run_id, tool, finished, finished, json.dumps(sources)))
         rows = _card_dicts(seeded_db, "Q6", corpus="q6-rag")
         assert [(r["bank"], r["runs"], r["runs_reporting"], r["docs_failed"], r["bad_content"],
                  r["last_bad_content_run_id"]) for r in rows] == [("fr", 1, 1, 2, 1, "q6-crawl")]

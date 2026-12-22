@@ -227,7 +227,9 @@ No table, no `.env` change, nothing to backfill.
   `cb_corpus_v2`), and *Coverage & QC* gains a Collection filter that drives Q4. After merging,
   re-apply the cards: `python metabase/apply.py`.
 - **Card Q6** (*Bad content per bank*) counts crawler runs only, like `source_health`:
-  `runs`, `docs_failed` and `bad_content` drop by any `data-orchestrator` run of the window.
+  every column leaves out `data-orchestrator` runs of the window (`runs`, `runs_reporting`,
+  `docs_failed`, `bad_content`, `last_bad_content_*`), and a bank whose only bad content came
+  from such a run leaves the card.
   No train change. If this lands after the cards above were applied, re-apply them once more.
 
 ### Migration (2026-11 documents contract transition cleanup)
