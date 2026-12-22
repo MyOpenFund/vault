@@ -120,25 +120,25 @@ def test_singleton_series_lands_with_null_optional_columns(
     assert rows == [("us", "C1", None, None, None, None)]
 
 
-def test_snapshot_appended_to_an_older_one_keeps_the_last_line_per_series(
+def test_torn_snapshot_with_duplicate_series_rolls_back_previous_snapshot(
     clean_cadence, tmp_path
 ):
-    # Append-instead-of-replace corruption: the same (bank_code, doc_type)
-    # appears twice in one file. It used to violate the (corpus, source_code,
-    # doc_type) primary key and fail the whole run, and the runs and
-    # discovery-error passes after it. Now the older line is dropped.
+    # Torn append-instead-of-replace corruption: the same (bank_code,
+    # doc_type) appears twice in one snapshot. The INSERT must violate the
+    # (corpus, source_code, doc_type) primary key, the whole run must raise,
+    # and the previous snapshot must survive untouched.
     write_cadence(tmp_path, [make_entry()])
     run_cadence(clean_cadence, tmp_path)
 
     write_cadence(
         tmp_path,
-        [make_entry(status="overdue"), make_entry(bank_code="fr"),
-         make_entry(status="on-track")],
+        [make_entry(status="on-track"), make_entry(status="overdue")],
     )
-    assert run_cadence(clean_cadence, tmp_path) == 2
+    with pytest.raises(psycopg2.errors.UniqueViolation):
+        run_cadence(clean_cadence, tmp_path)
 
-    rows = sorted(fetch_all(clean_cadence, "SELECT source_code, status FROM cadence"))
-    assert rows == [("fr", "overdue"), ("us", "on-track")]
+    rows = fetch_all(clean_cadence, "SELECT source_code, status FROM cadence")
+    assert rows == [("us", "overdue")]
 
 
 def test_cadence_path_env_override(clean_cadence, tmp_path, monkeypatch):

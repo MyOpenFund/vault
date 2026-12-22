@@ -18,8 +18,7 @@ truth — same philosophy as ingest.py's sweep guard). A line Postgres could
 not store (a byte that is not UTF-8, not an object, NUL, lone surrogate,
 NaN/Infinity, a non-numeric or out-of-range INTEGER field, a date that is not
 a real YYYY-MM-DD, a non-text code or status, a key too long to index) is
-skipped with a warning and counted, and so is a line that a later line for
-the same series replaces, so none of them can fail the run.
+skipped with a warning and counted, so it cannot fail the run.
 
 The watchdog's private state file (cadence_state.jsonl) never enters the
 vault; ingest.py excludes both basenames from the documents manifest scan.
@@ -197,28 +196,16 @@ def parse_cadence_line(line, source_file, line_num, run_ts, default_corpus, coun
 
 
 def load_cadence_rows(path, run_ts, default_corpus):
-    """Parse every line of a cadence snapshot file into insert-ready rows,
-    keeping the LAST row of each series, as for manifest rows (ingest.dedupe_rows):
-    a repeated series breaks the primary key and fails the whole insert, and in a
-    snapshot appended to an older one instead of replacing it, the last is the
-    current one."""
-    rows = {}
-    counters = {"corpus_conflict": 0, "invalid_lines": 0, "duplicate_series": 0}
+    """Parse every line of a cadence snapshot file into insert-ready rows."""
+    rows = []
+    counters = {"corpus_conflict": 0, "invalid_lines": 0}
     # surrogateescape: a byte that is not UTF-8 costs its own line instead of
     # failing the read (see ingest_runs.load_run_rows).
     with open(path, "r", encoding="utf-8", errors="surrogateescape") as f:
         for i, line in enumerate(f, start=1):
             row = parse_cadence_line(line, path, i, run_ts, default_corpus, counters)
-            if not row:
-                continue
-            series = row[:3]
-            if series in rows:
-                log.warning(
-                    f"Duplicate series {series!r} ({path}:{i}); "
-                    "dropping the earlier line"
-                )
-                _count(counters, "duplicate_series")
-            rows[series] = row
+            if row:
+                rows.append(row)
     if counters["invalid_lines"]:
         log.warning(
             f"Skipped {counters['invalid_lines']} invalid cadence line(s) in {path}"
@@ -228,12 +215,7 @@ def load_cadence_rows(path, run_ts, default_corpus):
             f"Rejected {counters['corpus_conflict']} cadence line(s) with a "
             f"corpus contradicting this service's {default_corpus!r}"
         )
-    if counters["duplicate_series"]:
-        log.warning(
-            f"Dropped {counters['duplicate_series']} cadence line(s) whose series "
-            f"is repeated later in {path} (last occurrence kept)"
-        )
-    return list(rows.values())
+    return rows
 
 
 def run(conn, data_dir, default_corpus, run_ts):

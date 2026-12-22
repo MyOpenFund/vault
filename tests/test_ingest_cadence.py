@@ -271,18 +271,3 @@ def test_non_text_field_skips_and_counts(field, value):
 def test_key_too_long_for_the_index_skips_and_counts(field):
     assert _rejected(make_line(**{field: "k" * 3000}))
     assert _rejected(make_line(**{field: "\u00e9" * 1500}))   # 1,500 characters, 3,000 bytes
-
-
-def test_repeated_series_keeps_the_last_line(tmp_path, caplog):
-    p = tmp_path / "cadence.jsonl"
-    p.write_text("\n".join([
-        make_line(n_3y=78), make_line(doc_type="A1"), make_line(n_3y=79),
-        make_line(bank_code=None, source_code="us", n_3y=80),    # the same series, new key name
-        make_line(n_3y=81, last="2026-13-45"),                   # not a valid line: replaces nothing
-    ]) + "\n")
-    with caplog.at_level(logging.WARNING, logger="ingest_cadence"):
-        rows = load_cadence_rows(str(p), RUN_TS, CORPUS)
-    assert [(r[1], r[2], r[9]) for r in rows] == [("us", "C1", 80), ("us", "A1", 78)]
-    messages = [r.getMessage() for r in caplog.records]
-    assert any("cadence.jsonl:3" in m and "'us'" in m and "'C1'" in m for m in messages)
-    assert any("Dropped 2 cadence line(s)" in m for m in messages)

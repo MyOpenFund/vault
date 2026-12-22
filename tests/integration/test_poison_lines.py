@@ -102,14 +102,13 @@ def test_undecodable_and_unindexable_lines_cost_one_line_each(
         accented,
     ]) + b"\n")
     (tmp_path / "cadence.jsonl").write_bytes(b"\n".join([
-        json.dumps(make_entry(n_3y=1)).encode(),               # repeated below
+        json.dumps(make_entry()).encode(),
         json.dumps(make_entry(bank_code="@")).encode().replace(b"@", b"\xff"),
         json.dumps(make_entry(bank_code="b1", last="2026-13-45")).encode(),
         json.dumps(make_entry(bank_code="b2", next_expected=20260815)).encode(),
         json.dumps(make_entry(bank_code="b3", status={"code": "overdue"})).encode(),
         json.dumps(make_entry(bank_code="b4", doc_type=[1, "a"])).encode(),
         json.dumps(make_entry(bank_code=_random_text(3000))).encode(),
-        json.dumps(make_entry()).encode(),
         json.dumps(make_entry(bank_code="fr")).encode(),
     ]) + b"\n")
     (tmp_path / "discovery_errors.jsonl").write_bytes(b"\n".join([
@@ -126,8 +125,8 @@ def test_undecodable_and_unindexable_lines_cost_one_line_each(
     assert sorted(fetch_all(clean_db, "SELECT run_id FROM runs")) == [
         ("good-1",), ("good-2",)]
     assert fetch_all(clean_db, "SELECT error_samples FROM runs_sources") == [(["délai dépassé"],)]
-    assert sorted(fetch_all(clean_db, "SELECT source_code, n_3y FROM cadence")) == [
-        ("fr", 78), ("us", 78)]
+    assert sorted(fetch_all(clean_db, "SELECT source_code FROM cadence")) == [
+        ("fr",), ("us",)]
     # An impossible ts costs the time only: the failure is kept, at ingestion
     # time, as for any other ts that cannot be read.
     assert sorted(fetch_all(clean_db, "SELECT url, seen_at_is_ingestion_time FROM discovery_errors")) == [
