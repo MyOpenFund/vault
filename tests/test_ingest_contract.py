@@ -68,8 +68,12 @@ def test_upsert_conflicts_on_corpus_and_doc_id():
     # updated_at is the content date: the run's stamp only when a content
     # column differs from the stored row (or the row comes back), else kept.
     updated = set_clause.split("updated_at = CASE", 1)[1].split("END,", 1)[0]
-    compared = {m for m in re.findall(r"\b(?:documents|EXCLUDED)\.(\w+)", updated.split("THEN")[0])}
+    condition = updated.split("THEN")[0]
+    compared = set(re.findall(r"\b(?:documents|EXCLUDED)\.(\w+)", condition))
     assert compared == set(COLUMNS[2:]) | {"extra", "deleted_at"}
+    # The two tuples pair column with column, compared NULL-safely.
+    left, right = condition.split("IS DISTINCT FROM")
+    assert re.findall(r"\bdocuments\.(\w+)", left)[1:] == re.findall(r"\bEXCLUDED\.(\w+)", right)
     for name in COLUMNS[2:] + ("extra",):     # each on both sides, as a whole word
         assert re.search(rf"\bdocuments\.{name}\b", updated), name
         assert re.search(rf"\bEXCLUDED\.{name}\b", updated), name
