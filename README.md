@@ -52,7 +52,7 @@ Central registry of documents across all ingested corpora. One row per document 
 
 Write contract (the ingestion service is the only writer):
 
-Every manifest column (corpus, source_code, doc_type, title, document_url, source_url, date, year, language, provenance, mime_type, sha256, local_path) is overwritten from the manifest on upsert; deleted_at is cleared to NULL (row resurrection); id and created_at are never updated. `updated_at` is when the row's content last changed: it moves to the run's time only when one of those columns or `extra` differs from the stored row, or when the row comes back from a soft-delete; a run that offers the row unchanged leaves it (that run's sighting is `last_seen_at`). Before 2026-12 it moved on every run. The `extra` column (unknown manifest fields) is replaced from the manifest on every upsert, like every other manifest column: a key the producer stops emitting disappears from the vault on the next run, and a line with no unknown fields sets `extra` to NULL. The manifest is regenerated whole on every producer run, so this is convergence to the producer's current truth, not data loss — but it is a one-way door, decided 2026-09-04 (vault #8, #2).
+Every manifest column (corpus, source_code, doc_type, title, document_url, source_url, date, year, language, provenance, mime_type, sha256, local_path) is overwritten from the manifest on upsert; deleted_at is cleared to NULL (row resurrection); id and created_at are never updated. `updated_at` is when the row's content last changed: it moves to the run's time only when one of those columns or `extra` differs from the stored row, when the row is soft-deleted by the sweep, or when it comes back from a soft-delete (never backwards, like `last_seen_at`); a run that offers the row unchanged leaves it (that run's sighting is `last_seen_at`). Before 2026-12 it moved on every run. The `extra` column (unknown manifest fields) is replaced from the manifest on every upsert, like every other manifest column: a key the producer stops emitting disappears from the vault on the next run, and a line with no unknown fields sets `extra` to NULL. The manifest is regenerated whole on every producer run, so this is convergence to the producer's current truth, not data loss — but it is a one-way door, decided 2026-09-04 (vault #8, #2).
 
 Soft-delete semantics: rows absent from all manifests in a run are marked with `deleted_at`; rows that reappear are resurrected (`deleted_at` cleared). Hard deletes never happen. A sweep guard prevents mass-deletions from torn/partial share syncs. `last_seen_at` is monotone — it only ever advances (see Concurrency below) — so a slower concurrent run can never make a live row look stale to a newer run's sweep.
 
@@ -82,7 +82,9 @@ Write contract (`data-orchestrator` is the only writer):
         source_sha256 = EXCLUDED.source_sha256, ingested_at = now();
 
 `source_sha256` is optional (added 2026-12): a writer that leaves it out keeps working and its
-rows stay unknown to `rag_stale`.
+new rows stay unknown to `rag_stale`. A writer whose `DO UPDATE SET` omits it (an older
+data-orchestrator after a newer one set it) keeps the old value on re-embed, so `rag_stale` can
+report a stale row that was refreshed: every writer of the column sets it on update too.
 
 The pre-contract key `ON CONFLICT (doc_id, collection)` no longer works: the transitional
 unique index `rag_ingestions_doc_collection_transition (doc_id, collection)` that served it
@@ -224,13 +226,15 @@ No `.env` change, nothing to backfill. The train runs once at the first ingestio
 deploying (its text changed):
 
 - **`documents.id` becomes BIGINT** (it was int4 and every run drew one id per offered row).
-  The column is rewritten in place under the train's ACCESS EXCLUSIVE lock, a few seconds for a
-  few hundred thousand rows, during which readers (Metabase, the API, the MCP) wait. Ids already
+  The table and every index on it (the GIN on `extra` included) are rewritten under the train's
+  ACCESS EXCLUSIVE lock, during which readers (Metabase, the API, the MCP) wait; `lock_timeout`
+  bounds only the wait to take the lock, not this rewrite. Not measured on production data: run
+  the deploy's first ingestion at a quiet hour. Ids already
   given are kept and the sequence continues. Nothing in the repo joins on `id`.
 - **`documents.updated_at` is the content date**: from the first run on it moves only when a
-  row changes (or comes back from a soft-delete). Readers that used it as "last ingested" should
-  read `last_seen_at`; `freshness().last_document_update`, `rag_backlog.document_updated_at`
-  and Metabase cards showing `updated_at` now mean "last content change". Existing values are
+  row changes, is soft-deleted or comes back from a soft-delete. Readers that used it as "last ingested" should
+  read `last_seen_at`; `freshness().last_document_update`, `document_updated_at` in `rag_backlog`,
+  `rag_backlog_any` and `rag_stale`, and the API's `updated_at` now mean "last content change". Existing values are
   left as the last run set them.
 - **`rag_ingestions.source_sha256`** (nullable) and the **`rag_stale`** view are new. Until
   data-orchestrator writes the column, `rag_stale` lists only soft-deleted documents still in a
@@ -501,7 +505,7 @@ Additive. `runs_sources` gains `bad_content`; `source_health` gains `source_bad_
 columns. No table, no `.env` change, nothing to backfill (older runs carry no key: NULL by design).
 
 - The train's text changed, so **the first ingestion run after deploying re-runs the DDL train
-  once** (`DDL train running: train changed (recorded …)`): the five views are dropped and
+  once** (`DDL train running: train changed (recorded …)`): the views are dropped and
   recreated, no table is altered, grants re-issued, the new fingerprint is recorded in
   `vault_schema`. Readers holding the views (Metabase, the API, the MCP) delay it by at most
   `VAULT_DDL_LOCK_TIMEOUT` per attempt, as for any train (see
@@ -603,7 +607,7 @@ and re-issuing it was measured not to wait behind readers.
 | `runs` | all | `SELECT`, `INSERT` | `SELECT` |
 | `rag_ingestions` | all | `SELECT`, `INSERT`, `UPDATE` | `SELECT` |
 | `cadence`, `discovery_errors` | all | `SELECT` | `SELECT` |
-| the five views | all | `SELECT` | `SELECT` |
+| the six views | all | `SELECT` | `SELECT` |
 | tables/views created later | all | `SELECT` (default privileges) | `SELECT` (default privileges) |
 | schema `public` | owner | `USAGE`, no `CREATE` | `USAGE`, no `CREATE` |
 | database `documents` | owner | `CONNECT` | `CONNECT` |

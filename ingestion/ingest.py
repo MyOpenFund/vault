@@ -157,9 +157,12 @@ CREATE TABLE IF NOT EXISTS documents (
 -- documents.id was SERIAL (int4) until 2026-12: ON CONFLICT DO UPDATE draws a
 -- sequence value for every offered row, so each nightly pass burns one id per
 -- document whether it changed or not (deep review 2026-12-03 I1). Widened in
--- place, once: the column is rewritten under the train's ACCESS EXCLUSIVE lock
--- (seconds for a few hundred thousand rows), ids already given are kept, and
--- the sequence continues from where it was. A no-op once bigint.
+-- place, once: the table and every index on it (the GIN on extra included) are
+-- rewritten under the train's ACCESS EXCLUSIVE lock, which lock_timeout does
+-- not bound once taken; ids already given are kept, and the sequence continues
+-- from where it was. A no-op once bigint. A sequence not owned by the column
+-- (a hand-restored table) cannot be found here: say so rather than leave an
+-- int4 sequence behind a bigint column.
 DO $$
 DECLARE seq text := pg_get_serial_sequence('documents', 'id');
 BEGIN
@@ -168,8 +171,10 @@ BEGIN
            AND column_name = 'id') = 'integer' THEN
         ALTER TABLE documents ALTER COLUMN id TYPE bigint;
     END IF;
-    IF seq IS NOT NULL AND (SELECT seqtypid FROM pg_sequence
-                             WHERE seqrelid = seq::regclass) <> 'bigint'::regtype THEN
+    IF seq IS NULL THEN
+        RAISE WARNING 'documents.id has no owned sequence: widen its default''s sequence by hand (ALTER SEQUENCE ... AS bigint)';
+    ELSIF (SELECT seqtypid FROM pg_sequence
+            WHERE seqrelid = seq::regclass) <> 'bigint'::regtype THEN
         EXECUTE format('ALTER SEQUENCE %s AS bigint', seq);
     END IF;
 END $$;
@@ -838,8 +843,10 @@ ON CONFLICT (corpus, doc_id) DO UPDATE SET
     extra = EXCLUDED.extra,
     -- updated_at is when the row's content last changed (deep review I2), not
     -- the last run that offered it: last_seen_at is that. A tombstoned row
-    -- coming back counts as a change. Every right-hand side reads the row as
-    -- it was before this statement, so the comparison sees the old values.
+    -- coming back counts as a change (the sweep stamps it too). Every
+    -- right-hand side reads the row as it was before this statement, so the
+    -- comparison sees the old values. Never rewound, like last_seen_at: a
+    -- slower run carrying an older run time keeps the newer stamp.
     updated_at = CASE
         WHEN documents.deleted_at IS NOT NULL
           OR (documents.source_code, documents.doc_type, documents.title,
@@ -855,7 +862,7 @@ ON CONFLICT (corpus, doc_id) DO UPDATE SET
               EXCLUDED.document_url, EXCLUDED.source_url, EXCLUDED.mime_type,
               EXCLUDED.sha256, EXCLUDED.local_path, EXCLUDED.entity_scheme,
               EXCLUDED.entity_value, EXCLUDED.extra)
-        THEN EXCLUDED.updated_at
+        THEN GREATEST(documents.updated_at, EXCLUDED.updated_at)
         ELSE documents.updated_at
     END,
     -- never rewind: a slower run carrying an older run timestamp must not make a live row look stale to a newer run's sweep (vault #3)

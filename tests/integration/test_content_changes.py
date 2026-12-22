@@ -73,6 +73,16 @@ def test_a_resurrected_row_moves_updated_at(clean_db, tmp_path, monkeypatch):
     assert deleted_at is None and back_stamp > deleted_stamp
 
 
+def test_updated_at_is_never_rewound(clean_db, tmp_path, monkeypatch):
+    # A row stamped later than this run (a newer concurrent run got there
+    # first): a change keeps the newer stamp, as last_seen_at does.
+    _ingest(monkeypatch, clean_db, tmp_path, [make_doc("d1")])
+    _q(clean_db, "UPDATE documents SET updated_at = now() + interval '1 day' WHERE doc_id = 'd1'")
+    (future,), = _q(clean_db, "SELECT updated_at FROM documents WHERE doc_id = 'd1'")
+    _ingest(monkeypatch, clean_db, tmp_path, [make_doc("d1", title="changed")])
+    assert _stamps(clean_db, "d1")[0] == future
+
+
 def test_documents_id_is_bigint(clean_db, tmp_path, monkeypatch):
     run_ingest(monkeypatch, clean_db, tmp_path)
     assert fetch_all(clean_db, (
