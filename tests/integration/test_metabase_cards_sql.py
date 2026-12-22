@@ -324,6 +324,32 @@ def test_q6_counts_reporting_runs_windows_and_picks_the_newest_bad_run(seeded_db
         _exec(seeded_db, "DELETE FROM runs WHERE corpus = 'q6-probe'", None)
 
 
+def test_q6_counts_crawler_runs_only(seeded_db):
+    # data-orchestrator writes per-source entries under the corpus it embedded
+    # (the shape source_health already leaves out): a RAG run is not a crawl,
+    # so it must not inflate a bank's `runs`, nor its counters if it reports any.
+    now = datetime.now(timezone.utc)
+    runs = [  # (run_id, tool, days ago, sources)
+        ("q6-crawl", "central-bank-corpus", 2,
+         [{"source_code": "fr", "docs_failed": 2, "bad_content": 1}]),
+        ("q6-rag-1", "data-orchestrator", 1,
+         [{"source_code": "fr", "docs_seen": 500, "docs_new": 500, "docs_failed": 0}]),
+        ("q6-rag-2", "data-orchestrator", 0,
+         [{"source_code": "fr", "docs_seen": 9, "docs_failed": 7, "bad_content": 7}]),
+    ]
+    for run_id, tool, days, sources in runs:
+        finished = now - timedelta(days=days)
+        _exec(seeded_db, "INSERT INTO runs (run_id, tool, command, corpus, started_at, finished_at, "
+                         "outcome, exit_code, sources) VALUES (%s, %s, 'x', 'q6-rag', %s, %s, "
+                         "'ok', 0, %s)", (run_id, tool, finished, finished, json.dumps(sources)))
+    try:
+        rows = _card_dicts(seeded_db, "Q6", corpus="q6-rag")
+        assert [(r["bank"], r["runs"], r["runs_reporting"], r["docs_failed"], r["bad_content"],
+                 r["last_bad_content_run_id"]) for r in rows] == [("fr", 1, 1, 2, 1, "q6-crawl")]
+    finally:
+        _exec(seeded_db, "DELETE FROM runs WHERE corpus = 'q6-rag'", None)
+
+
 def test_c4_joins_rag_on_corpus_and_shows_the_date_and_entity_facts(seeded_db):
     rows = {r["doc_id"]: r for r in _card_dicts(seeded_db, "C4")}
     assert set(rows) == {"us-a1-2019", "us-a1-2020", "ecb-e4-undated"}

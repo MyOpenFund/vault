@@ -14,7 +14,7 @@ change made in the Metabase UI is overwritten on the next apply.
 
 - **Vault — Corpus** (C0–C6) — what is in the corpus: volume, shape, coverage, document explorer.
 - **Vault — Coverage & QC** (Q1–Q7) — what is missing, late or wrong. Q6 lists the banks
-  whose runs met bad content (wrong bytes served for a document); empty is healthy.
+  whose crawler runs met bad content (wrong bytes served for a document); empty is healthy.
   Q7 lists the manifest rows the last ingestion of each corpus refused, per reason,
   from `ingestion_refusals`; empty is healthy. It shows every corpus at once, so the
   dashboard's corpus filter does not drive it.
