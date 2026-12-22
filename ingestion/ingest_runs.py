@@ -153,9 +153,10 @@ BEGIN
 END $$;
 
 -- Corpus attribution (2026-09-04). Producers writing runs.jsonl into a
--- corpus's data/ get the ingesting service's CORPUS; the data-orchestrator
--- is corpus-agnostic and leaves it NULL. Rows ingested before the column
--- existed carried `corpus` inside extra (unknown-field rule): backfilled.
+-- corpus's data/ get the ingesting service's CORPUS; data-orchestrator writes
+-- the corpus each run worked on (NULL on its older rows). Rows ingested before
+-- the column existed carried `corpus` inside extra (unknown-field rule):
+-- backfilled.
 -- This SQL runs on EVERY pass, outside the gated DDL train, next to readers
 -- of `runs` (the MCP's vault_runs_status): a bare ADD COLUMN IF NOT EXISTS
 -- takes ACCESS EXCLUSIVE even when it is a no-op (measured, vault #4), so the
