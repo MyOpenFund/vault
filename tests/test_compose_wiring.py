@@ -195,3 +195,15 @@ def test_the_company_ingestion_service():
 def test_the_repo_holds_no_host_path_for_the_company_corpus():
     assert "/Users/" not in COMPOSE and "/Users/" not in ENV_EXAMPLE
     assert "/volume1" not in COMPOSE and "/volume1" not in ENV_EXAMPLE
+
+
+# A Metabase upgrade migrates its application database one way, so `latest`
+# can turn a routine `docker compose pull` into an irreversible upgrade. The
+# pin matches the NAS stack; bump it on purpose, with a backup of `metabase`.
+METABASE_IMAGE = "metabase/metabase:v0.63.1.2"
+
+
+def test_metabase_is_pinned_to_one_release():
+    images = re.findall(r"^\s*image:\s*(metabase/metabase\S*)\s*$", COMPOSE, re.M)
+    assert images == [METABASE_IMAGE]
+    assert not re.search(r"^\s*image:\s*\S+:latest\s*$", COMPOSE, re.M)

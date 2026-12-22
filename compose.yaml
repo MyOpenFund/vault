@@ -53,7 +53,9 @@ services:
       timeout: 5s
       retries: 5
   metabase:
-    image: metabase/metabase:latest
+    # Pinned: a Metabase upgrade migrates its application database one way, so
+    # bump this on purpose, after a backup of the `metabase` database.
+    image: metabase/metabase:v0.63.1.2
     container_name: vault_metabase
     environment:
       MB_DB_TYPE: postgres

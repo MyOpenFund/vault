@@ -634,6 +634,11 @@ from another machine through the old all-interfaces mapping must set the variabl
 Metabase mounts no data directory (its application database is Postgres): `METABASE_DATA_DIR` is no
 longer read and can be dropped from the host's `.env`.
 
+**Metabase version.** `compose.yaml` pins `metabase/metabase:v0.63.1.2`, the release the NAS runs,
+not `latest`: a Metabase upgrade migrates its application database (`metabase`) one way, so a
+routine `docker compose pull` must not trigger one. To upgrade, back up the `metabase` database,
+bump the tag here (the unit test pins it too) and redeploy.
+
 TLS is deliberately not configured: the only off-host transport is a tailnet, which is already
 authenticated and encrypted. If Postgres ever has to be reachable outside it, `sslmode=require`
 plus a certificate on the host is the next hardening step.
