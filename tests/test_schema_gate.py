@@ -398,9 +398,9 @@ def test_the_real_train_owns_exactly_these_relations():
         "documents", "rag_ingestions", "cadence", "runs", "discovery_errors",
         "vocabulary", "ingestion_refusals",
         "vault_schema", "runs_sources", "rag_backlog", "rag_backlog_any",
-        "sources_without_cadence", "source_health",
+        "sources_without_cadence", "source_health", "rag_stale",
     }
-    assert len(ingest.EXPECTED_RELATIONS) == 13
+    assert len(ingest.EXPECTED_RELATIONS) == 14
 
 
 def test_the_fingerprint_is_the_hash_of_the_train_text():
@@ -414,7 +414,7 @@ def test_vault_schema_is_created_by_the_train_after_every_view():
     tail = sql_text.index("CREATE TABLE IF NOT EXISTS vault_schema")
     assert all(sql_text.index(f"CREATE VIEW {v}") < tail for v in (
         "runs_sources", "rag_backlog", "rag_backlog_any",
-        "sources_without_cadence", "source_health"))
+        "sources_without_cadence", "source_health", "rag_stale"))
 
 
 def _strip_comments(text):

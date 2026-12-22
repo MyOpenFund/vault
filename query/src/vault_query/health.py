@@ -247,7 +247,9 @@ def freshness(conn):
     """How current the vault is: live count, last ingest sighting, last update, last run.
 
     `live_documents` excludes tombstones, but the last_* columns are maxima over
-    every row, tombstoned documents included.
+    every row, tombstoned documents included. `last_document_update` is the
+    latest content change or soft-delete (vault `updated_at`, since 2026-12), not
+    the latest run.
     """
     with conn.cursor(cursor_factory=RealDictCursor) as cur:
         cur.execute(

@@ -6,8 +6,10 @@ sweep decision and exit code -- the last ones against a fake connection. The
 same behaviour against a real Postgres lives in
 tests/integration/test_documents_contract.py.
 """
+
 import json
 import logging
+import re
 from collections import Counter
 from datetime import datetime, timezone
 
@@ -61,8 +63,23 @@ def test_upsert_columns_are_the_contract_columns_then_the_stamps():
 def test_upsert_conflicts_on_corpus_and_doc_id():
     assert "ON CONFLICT (corpus, doc_id) DO UPDATE SET" in UPSERT_SQL
     set_clause = UPSERT_SQL.split("DO UPDATE SET", 1)[1]
-    for name in COLUMNS[2:] + ("extra", "updated_at"):
+    for name in COLUMNS[2:] + ("extra",):
         assert f"{name} = EXCLUDED.{name}" in set_clause
+    # updated_at is the content date: the run's stamp only when a content
+    # column differs from the stored row (or the row comes back), else kept.
+    updated = set_clause.split("updated_at = CASE", 1)[1].split("END,", 1)[0]
+    condition = updated.split("THEN")[0]
+    compared = set(re.findall(r"\b(?:documents|EXCLUDED)\.(\w+)", condition))
+    assert compared == set(COLUMNS[2:]) | {"extra", "deleted_at"}
+    # The two tuples pair column with column, compared NULL-safely.
+    left, right = condition.split("IS DISTINCT FROM")
+    assert re.findall(r"\bdocuments\.(\w+)", left)[1:] == re.findall(r"\bEXCLUDED\.(\w+)", right)
+    for name in COLUMNS[2:] + ("extra",):     # each on both sides, as a whole word
+        assert re.search(rf"\bdocuments\.{name}\b", updated), name
+        assert re.search(rf"\bEXCLUDED\.{name}\b", updated), name
+    assert "documents.deleted_at IS NOT NULL" in updated
+    assert "THEN GREATEST(documents.updated_at, EXCLUDED.updated_at)" in updated
+    assert "ELSE documents.updated_at" in updated
     assert "doc_id = EXCLUDED" not in set_clause and "corpus = EXCLUDED" not in set_clause
 
 

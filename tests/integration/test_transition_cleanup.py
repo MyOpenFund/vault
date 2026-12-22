@@ -135,8 +135,10 @@ def test_the_first_run_drops_the_transitional_index_once_with_data_intact(
     _set_roles(monkeypatch)
     with caplog.at_level(logging.INFO):
         run_ingest(monkeypatch, clean_db, tmp_path)          # empty data dir: no upsert, no sweep
-    assert f"DDL train running: train changed (recorded {PRE_CLEANUP_FINGERPRINT[:12]}" \
-        in caplog.text
+    # The gate names a missing relation before a changed fingerprint: the
+    # pre-cleanup database predates rag_stale (2026-12), so that is the reason
+    # given. The train runs either way.
+    assert "DDL train running: missing relation(s): rag_stale" in caplog.text
     assert fetch_all(clean_db, "SELECT fingerprint FROM vault_schema") == [
         (ingest.TRAIN_FINGERPRINT,)]
     assert TRANSITION_INDEX not in _indexes(clean_db)

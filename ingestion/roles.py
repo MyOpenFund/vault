@@ -8,7 +8,7 @@ connection, the API, the future agent: SELECT and nothing else).
 
 Why here and not in deploy/initdb/: initdb runs once, on an empty data dir, so
 it would never execute on an existing cluster -- and the train DROPs and
-recreates all five views whenever it runs, which destroys any grant held on
+recreates all its views whenever it runs, which destroys any grant held on
 them. Re-issuing the grants after the CREATE VIEWs, inside the same
 transaction, is what makes them survive. ensure_roles runs on every pass,
 train skipped or not (schema_gate.py): its statements do not wait behind
@@ -64,7 +64,7 @@ _READ_GRANTS = (
 # documents' UPDATE is column-level on purpose -- the probe pass writes those
 # two facts and must not be able to touch a title, a path or a tombstone.
 # No sequence grant: the orchestrator never INSERTs into documents, the only
-# table with a SERIAL. Referential-integrity checks on rag_ingestions' FK run
+# table with a serial id (BIGSERIAL). Referential-integrity checks on rag_ingestions' FK run
 # with the table owner's rights, so they need no grant on documents either.
 WRITE_GRANTS = {
     ROLE_ORCHESTRATOR: (

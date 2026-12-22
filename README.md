@@ -48,11 +48,11 @@ collection mixing corpora must put `corpus` in its point ids**.
 
 ### Table `documents`
 
-Central registry of documents across all ingested corpora. One row per document sourced from the manifest `.jsonl` files. Surrogate primary key is `id` (SERIAL PRIMARY KEY); identity and upsert key is `(corpus, doc_id)` (`UNIQUE (corpus, doc_id)`, the ON CONFLICT target, since the documents contract: a `doc_id` is unique within its corpus only). Columns: `id` (PK), `doc_id`, `corpus`, `source_code` (e.g. `ecb`, `fed`), `doc_type`, `title`, `document_url`, `source_url`, `date`, `year`, `language`, `provenance`, `mime_type`, `sha256`, `local_path`, `date_precision`, `date_kind`, `entity_scheme`, `entity_value` (the 18 common fields of the [documents contract](contract/README.md)), plus timestamps (`created_at`, `updated_at`, `last_seen_at`) and deletion tracking (`deleted_at`). Unknown manifest fields fall into `extra` (JSONB). `document_url` is the document's own URL (a PDF or any other format); it was named `pdf_url` before 2026-11 (see [Migration (2026-11 document_url rename)](#migration-2026-11-document_url-rename)).
+Central registry of documents across all ingested corpora. One row per document sourced from the manifest `.jsonl` files. Surrogate primary key is `id` (BIGSERIAL PRIMARY KEY; SERIAL before 2026-12); identity and upsert key is `(corpus, doc_id)` (`UNIQUE (corpus, doc_id)`, the ON CONFLICT target, since the documents contract: a `doc_id` is unique within its corpus only). Columns: `id` (PK), `doc_id`, `corpus`, `source_code` (e.g. `ecb`, `fed`), `doc_type`, `title`, `document_url`, `source_url`, `date`, `year`, `language`, `provenance`, `mime_type`, `sha256`, `local_path`, `date_precision`, `date_kind`, `entity_scheme`, `entity_value` (the 18 common fields of the [documents contract](contract/README.md)), plus timestamps (`created_at`, `updated_at`, `last_seen_at`) and deletion tracking (`deleted_at`). Unknown manifest fields fall into `extra` (JSONB). `document_url` is the document's own URL (a PDF or any other format); it was named `pdf_url` before 2026-11 (see [Migration (2026-11 document_url rename)](#migration-2026-11-document_url-rename)).
 
 Write contract (the ingestion service is the only writer):
 
-Every manifest column (corpus, source_code, doc_type, title, document_url, source_url, date, year, language, provenance, mime_type, sha256, local_path) is overwritten from the manifest on upsert; deleted_at is cleared to NULL (row resurrection); id and created_at are never updated. The `extra` column (unknown manifest fields) is replaced from the manifest on every upsert, like every other manifest column: a key the producer stops emitting disappears from the vault on the next run, and a line with no unknown fields sets `extra` to NULL. The manifest is regenerated whole on every producer run, so this is convergence to the producer's current truth, not data loss — but it is a one-way door, decided 2026-09-04 (vault #8, #2).
+Every manifest column (source_code, doc_type, title, document_url, source_url, date, year, date_precision, date_kind, language, provenance, mime_type, sha256, local_path, entity_scheme, entity_value; corpus is the conflict key) is overwritten from the manifest on upsert; deleted_at is cleared to NULL (row resurrection); id and created_at are never updated. `updated_at` is when the row's content last changed: it moves to the run's time only when one of those columns or `extra` differs from the stored row, when the row is soft-deleted by the sweep, or when it comes back from a soft-delete (never backwards, like `last_seen_at`: under two overlapping runs on one corpus a change can keep the newer run's stamp, so it is not a safe incremental watermark); a run that offers the row unchanged leaves it (that run's sighting is `last_seen_at`). Before 2026-12 it moved on every run. The `extra` column (unknown manifest fields) is replaced from the manifest on every upsert, like every other manifest column: a key the producer stops emitting disappears from the vault on the next run, and a line with no unknown fields sets `extra` to NULL. The manifest is regenerated whole on every producer run, so this is convergence to the producer's current truth, not data loss — but it is a one-way door, decided 2026-09-04 (vault #8, #2).
 
 Soft-delete semantics: rows absent from all manifests in a run are marked with `deleted_at`; rows that reappear are resurrected (`deleted_at` cleared). Hard deletes never happen. A sweep guard prevents mass-deletions from torn/partial share syncs. `last_seen_at` is monotone — it only ever advances (see Concurrency below) — so a slower concurrent run can never make a live row look stale to a newer run's sweep.
 
@@ -67,18 +67,24 @@ A `doc_id` repeated inside one manifest file keeps its **last valid line** (what
 
 ### Table `rag_ingestions`
 
-Current-state registry of what the RAG has ingested into which Qdrant collection: one row per `(corpus, doc_id, collection)` (the primary key), upserted by `data-orchestrator` over plain SQL. Columns: `doc_id` and `corpus` (foreign key `(corpus, doc_id)` to `documents`), `collection`, `source_code`, `embedding_model`, `embedding_version`, `chunk_count`, `ingested_at`.
+Current-state registry of what the RAG has ingested into which Qdrant collection: one row per `(corpus, doc_id, collection)` (the primary key), upserted by `data-orchestrator` over plain SQL. Columns: `doc_id` and `corpus` (foreign key `(corpus, doc_id)` to `documents`), `collection`, `source_code`, `embedding_model`, `embedding_version`, `chunk_count`, `ingested_at`, `source_sha256` (the `documents.sha256` of the file that was embedded; NULL on rows written before the writer set it, read by the `rag_stale` view).
 
 Write contract (`data-orchestrator` is the only writer):
 
     INSERT INTO rag_ingestions (doc_id, collection, corpus, source_code,
-        embedding_model, embedding_version, chunk_count)
+        embedding_model, embedding_version, chunk_count, source_sha256)
     VALUES (...)
     ON CONFLICT (corpus, doc_id, collection) DO UPDATE SET
         corpus = EXCLUDED.corpus, source_code = EXCLUDED.source_code,
         embedding_model = EXCLUDED.embedding_model,
         embedding_version = EXCLUDED.embedding_version,
-        chunk_count = EXCLUDED.chunk_count, ingested_at = now();
+        chunk_count = EXCLUDED.chunk_count,
+        source_sha256 = EXCLUDED.source_sha256, ingested_at = now();
+
+`source_sha256` is optional (added 2026-12): a writer that leaves it out keeps working and its
+new rows stay unknown to `rag_stale`. A writer whose `DO UPDATE SET` omits it (an older
+data-orchestrator after a newer one set it) keeps the old value on re-embed, so `rag_stale` can
+report a stale row that was refreshed: every writer of the column sets it on update too.
 
 The pre-contract key `ON CONFLICT (doc_id, collection)` no longer works: the transitional
 unique index `rag_ingestions_doc_collection_transition (doc_id, collection)` that served it
@@ -135,6 +141,7 @@ Dropped and recreated by the DDL train whenever it runs (see [Schema migrations]
 | `runs_sources` | one row per (run, source) | the base for every runs-shaped question; no time window; defensive casts (garbage, negative or out-of-range counters — more than 9 digits — → NULL, non-boolean `truncated` → FALSE, non-array `error_samples` → `[]`, non-array `sources` → no rows); `bad_content` is NULL when the producer did not report it |
 | `rag_backlog` | (document, collection) | documents missing from each collection seen in `rag_ingestions` — the campaign resume query. **Empty when `rag_ingestions` has no rows** |
 | `rag_backlog_any` | document | live documents in no collection at all — correct on a fresh deployment |
+| `rag_stale` | (document, collection) | RAG rows whose chunks no longer match the vault: `reason` `deleted` (the document is soft-deleted) or `content_changed` (its `sha256` differs from `source_sha256`); a row with no `source_sha256`, or a document with no `sha256`, is unknown and left out. Empty is healthy |
 | `source_health` | (corpus, source_code, doc_type) | expected (cadence) × observed (crawler runs) per series |
 | `sources_without_cadence` | (corpus, source_code) | sources that are crawled but have no cadence row; empty is healthy |
 
@@ -212,6 +219,30 @@ with `VAULT_DDL_FORCE=1`. Two services on different code versions against the sa
 (e.g. two corpora deployed at different times) see different fingerprints and re-run the train
 alternately, each time the other one has recorded its own — the nightly lock convoy comes back
 until both run the same tree.
+
+### Migration (2026-12 content dates, BIGINT ids, rag_stale)
+
+No `.env` change, nothing to backfill. The train runs once at the first ingestion after
+deploying (its text changed):
+
+- **`documents.id` becomes BIGINT** (it was int4 and every run drew one id per offered row).
+  The table and every index on it (the GIN on `extra` included) are rewritten under the train's
+  ACCESS EXCLUSIVE lock, during which readers (Metabase, the API, the MCP) wait; `lock_timeout`
+  bounds only the wait to take the lock, not this rewrite. Not measured on production data: run
+  the deploy's first ingestion at a quiet hour. Ids already
+  given are kept and the sequence continues. Nothing in the repo joins on `id`.
+- **`documents.updated_at` is the content date**: from the first run on it moves only when a
+  row changes, is soft-deleted or comes back from a soft-delete. Readers that used it as "last ingested" should
+  read `last_seen_at`; `freshness().last_document_update`, `document_updated_at` in `rag_backlog`,
+  `rag_backlog_any` and `rag_stale`, and the API's `updated_at` now mean "last content change". Existing values are
+  left as the last run set them.
+- **`rag_ingestions.source_sha256`** (nullable) and the **`rag_stale`** view are new. Until
+  data-orchestrator writes the column, `rag_stale` lists only soft-deleted documents still in a
+  collection. Metabase: Admin → Databases → Sync schema to see the view.
+
+Rollback (by reading, not run): the previous code works against the widened schema (bigint ids,
+one more nullable column, one more view); its train recreates its own views and leaves
+`rag_stale` and the column in place. `DROP VIEW rag_stale` by hand if it is in the way.
 
 ### Migration (2026-12 health views and RAG cards)
 
@@ -479,7 +510,7 @@ Additive. `runs_sources` gains `bad_content`; `source_health` gains `source_bad_
 columns. No table, no `.env` change, nothing to backfill (older runs carry no key: NULL by design).
 
 - The train's text changed, so **the first ingestion run after deploying re-runs the DDL train
-  once** (`DDL train running: train changed (recorded …)`): the five views are dropped and
+  once** (`DDL train running: train changed (recorded …)`): the views are dropped and
   recreated, no table is altered, grants re-issued, the new fingerprint is recorded in
   `vault_schema`. Readers holding the views (Metabase, the API, the MCP) delay it by at most
   `VAULT_DDL_LOCK_TIMEOUT` per attempt, as for any train (see
@@ -531,7 +562,7 @@ applies it:
 
 ### Migration (2026-09 substrate)
 
-Additive. Run `docker compose run --rm ingestion` once after deploying: the train adds the indexes, `runs.corpus` (+ backfill), `discovery_errors` and the views, then the documents pass refreshes `extra` (on that first run `extra` is rewritten on every live row; `updated_at` moves as it does on every run; row counts do not change). Check `/stats/summary` total, `SELECT count(*) FROM source_health` (one row per cadence series) and `SELECT count(*) FROM discovery_errors` (non-zero only if the mount reaches the corpus `data/` root). Metabase needs Admin → Databases → Sync schema to see the views.
+Additive. Run `docker compose run --rm ingestion` once after deploying: the train adds the indexes, `runs.corpus` (+ backfill), `discovery_errors` and the views, then the documents pass refreshes `extra` (on that first run `extra` is rewritten on every live row; at the time `updated_at` moved on every run; row counts do not change). Check `/stats/summary` total, `SELECT count(*) FROM source_health` (one row per cadence series) and `SELECT count(*) FROM discovery_errors` (non-zero only if the mount reaches the corpus `data/` root). Metabase needs Admin → Databases → Sync schema to see the views.
 
 Runbook: if the producer legitimately rotates (truncates) `discovery_errors.jsonl`, the retain-fraction guard above will otherwise leave the table stuck on the pre-rotation snapshot — run `docker compose run --rm -e DISCOVERY_ERRORS_MIN_RETAIN_FRACTION=0.0 ingestion` once to accept the drop (or set the variable in `.env`), then revert to the default. The upsert never deletes: after such a run, fingerprints absent from the new file keep the `occurrences` they had before the rotation, and only the fingerprints present in it are reset to their post-rotation count.
 
@@ -581,7 +612,7 @@ and re-issuing it was measured not to wait behind readers.
 | `runs` | all | `SELECT`, `INSERT` | `SELECT` |
 | `rag_ingestions` | all | `SELECT`, `INSERT`, `UPDATE` | `SELECT` |
 | `cadence`, `discovery_errors` | all | `SELECT` | `SELECT` |
-| the five views | all | `SELECT` | `SELECT` |
+| the six views | all | `SELECT` | `SELECT` |
 | tables/views created later | all | `SELECT` (default privileges) | `SELECT` (default privileges) |
 | schema `public` | owner | `USAGE`, no `CREATE` | `USAGE`, no `CREATE` |
 | database `documents` | owner | `CONNECT` | `CONNECT` |

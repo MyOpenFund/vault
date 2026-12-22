@@ -584,9 +584,10 @@ def test_a_pre_gate_database_is_upgraded_once_then_skipped(
 
     with caplog.at_level(logging.INFO):
         run_ingest(monkeypatch, clean_db, tmp_path)     # empty data dir: no sweep
-    # The pre-gate train had neither vault_schema nor the contract's two tables.
+    # The pre-gate train had neither vault_schema nor the contract's two tables
+    # (nor rag_stale, added 2026-12).
     assert ("DDL train running: missing relation(s): vocabulary, ingestion_refusals, "
-            "vault_schema") in caplog.text
+            "rag_stale, vault_schema") in caplog.text
     assert fetch_all(clean_db, "SELECT fingerprint FROM vault_schema") == [
         (ingest.TRAIN_FINGERPRINT,)]
     assert data() == before_data

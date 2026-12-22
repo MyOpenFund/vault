@@ -1,6 +1,6 @@
 """Gate and lock discipline for the DDL train (vault #4).
 
-The train in ingest.py drops and recreates the five views and issues ALTER
+The train in ingest.py drops and recreates its views and issues ALTER
 TABLEs: every statement of that kind takes an ACCESS EXCLUSIVE lock, which
 waits behind any open reader (Metabase, the API, the MCP) and, while it waits,
 makes every NEW reader queue behind it -- a convoy. Running it on every pass
