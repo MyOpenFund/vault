@@ -2,6 +2,7 @@
 
 import json
 import re
+from datetime import timedelta
 
 # A NUL or a lone UTF-16 surrogate cannot be stored anywhere in a row: Postgres
 # TEXT rejects NUL ("A string literal cannot contain NUL"), JSONB rejects the
@@ -11,6 +12,11 @@ UNSTORABLE_CHAR_RE = re.compile("[\x00\ud800-\udfff]")
 
 # Postgres INTEGER range: a larger value fails the whole batch insert.
 INT4_MIN, INT4_MAX = -(2**31), 2**31 - 1
+
+# Postgres refuses a btree entry over 2,704 bytes, and one such row fails the
+# whole batch insert. This many bytes of text leave room in the entry for its
+# headers, the corpus (32 characters at most) and a timestamp.
+MAX_KEY_BYTES = 2500
 
 
 def has_unstorable_char(value):
@@ -44,6 +50,25 @@ def unstorable_reason(obj):
     except RecursionError:
         return "it is nested too deeply to check"
     return None
+
+
+def oversized_key_reason(*values):
+    """Why these texts, stored in the same index, cannot be, or None.
+
+    Call it after unstorable_reason: a lone surrogate cannot be measured.
+    """
+    if sum(len(v.encode("utf-8")) for v in values if v) > MAX_KEY_BYTES:
+        return f"its key is over {MAX_KEY_BYTES} bytes, too long for a Postgres index"
+    return None
+
+
+def offset_storable(ts):
+    """True when Postgres's timestamptz takes the UTC offset of the datetime
+    `ts`: under 16 hours, in whole seconds. Python allows up to 24 hours and
+    fractions of a second."""
+    offset = ts.utcoffset()
+    return offset is None or (
+        abs(offset) < timedelta(hours=16) and not offset.microseconds)
 
 
 def int4_or_none(value):

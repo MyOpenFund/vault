@@ -109,7 +109,8 @@ def test_tag_conventions_are_uniform_across_cards():
             else:
                 seen[tag] = (card["code"], spec)
     assert seen["corpus"][1]["default"] == "central-bank"
-    assert seen["collection"][1]["default"] == "cb_corpus_v2"
+    # The collection data-orchestrator writes for central-bank.
+    assert seen["collection"][1]["default"] == "central-bank-e5b-v1"
 
 
 def test_dashboard_filter_types_match_the_tags_they_map_to():
@@ -125,6 +126,23 @@ def test_dashboard_filter_types_match_the_tags_they_map_to():
                 tag_type = by_code[dc["code"]]["tags"][tag]["type"]
                 assert by_slug[slug]["type"] == FILTER_TYPE_BY_TAG_TYPE[tag_type], \
                     f"{d['name']}/{dc['code']}: {slug} vs {tag}"
+
+
+def test_collection_filters_start_on_the_cards_default():
+    """A filter that opens on another collection overrides the card's own
+    default, and the RAG cards then read a collection nobody writes."""
+    by_code = {c["code"]: c for c in CARDS}
+    checked = []
+    for d in DASHBOARDS:
+        for f in d["filters"]:
+            for dc in d["cards"]:
+                tag = dc["mappings"].get(f["slug"])
+                if tag == "collection":
+                    assert f["default"] == by_code[dc["code"]]["tags"][tag]["default"], d["name"]
+                    checked.append(dc["code"])
+    # Q4 ("what is left") and R2 ("how far along") can both be switched to the
+    # collection of a new embedding campaign.
+    assert sorted(checked) == ["Q4", "R2"]
 
 
 def test_every_dashboard_filter_drives_at_least_one_card():

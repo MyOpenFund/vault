@@ -122,7 +122,11 @@ def test_null_identity_fields_are_still_accepted():
     assert rec is not None and rec["source_code"] is None and rec["context"] is None
 
 
-@pytest.mark.parametrize("bad_ts", ["yesterday", 12345, "", {"at": "now"}])
+@pytest.mark.parametrize("bad_ts", [
+    "yesterday", 12345, "", {"at": "now"},
+    # Python parses these, Postgres refuses the offset: they failed the whole batch.
+    "2026-12-01T00:00:00+16:00", "2026-12-01T00:00:00-20:00", "2026-12-01T00:00:00+05:30:15.5",
+])
 def test_malformed_ts_is_counted_and_falls_back_to_ingestion_time(bad_ts):
     counters = {}
     rec = ide.parse_error_line(
@@ -133,6 +137,16 @@ def test_malformed_ts_is_counted_and_falls_back_to_ingestion_time(bad_ts):
     assert rec["event_ts"] == RUN_TS              # …with the honest fallback
     assert rec["seen_at_is_ingestion_time"] is True
     assert counters["bad_ts"] == 1
+
+
+@pytest.mark.parametrize("ts", ["2026-12-01T00:00:00+15:59", "2026-12-01T00:00:00-15:59:59"])
+def test_widest_offsets_postgres_takes_are_still_producer_time(ts):
+    counters = {}
+    rec = ide.parse_error_line(
+        json.dumps({"bank": "ecb", "context": "c", "url": "https://x", "error": "A: b", "ts": ts}),
+        "f", 1, RUN_TS, "central-bank", counters)
+    assert rec["seen_at_is_ingestion_time"] is False and rec["event_ts"].isoformat() == ts
+    assert counters == {}
 
 
 def test_absent_ts_is_not_counted_as_malformed():
@@ -344,3 +358,9 @@ def test_unstorable_values_skipped_while_good_lines_load(tmp_path):
     rows = ide.load_error_rows(str(p), RUN_TS, "central-bank", counters)
     assert sorted(r[5] for r in rows) == ["https://x/a", "https://x/e"]
     assert counters["invalid_lines"] == 3
+
+
+@pytest.mark.parametrize("field", ["bank", "source_code", "run_id"])
+def test_key_too_long_for_the_index_rejects_the_line(field):
+    # source_code and last_run_id are indexed: one oversized value failed the upsert.
+    assert _disc_rejected(_disc_line(**{field: "k" * 3000}))

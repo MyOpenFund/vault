@@ -18,9 +18,9 @@ def _exec(pg_url, sql, params=None):
     conn.close()
 
 
-def _run_row(run_id, days_ago, outcome, sources, corpus="central-bank"):
+def _run_row(run_id, days_ago, outcome, sources, corpus="central-bank", tool="central-bank-corpus"):
     finished = NOW - timedelta(days=days_ago)
-    return (run_id, "central-bank-corpus", "discover", finished - timedelta(minutes=5), finished,
+    return (run_id, tool, "discover", finished - timedelta(minutes=5), finished,
             outcome, {"ok": 0, "degraded": 3, "failed": 1}[outcome], json.dumps(sources), corpus)
 
 
@@ -103,6 +103,42 @@ def test_sources_without_cadence_is_loud(clean_db, tmp_path, monkeypatch):
     assert fetch_all(clean_db, "SELECT count(*) FROM source_health WHERE source_code = 'gb'")[0][0] == 0
     rows = fetch_all(clean_db, "SELECT corpus, source_code FROM sources_without_cadence")
     assert rows == [("central-bank", "gb")]
+
+
+def _rag_src(code, seen, new):
+    # The per-source shape data-orchestrator writes: no truncated, no fetch_errors.
+    return {"source_code": code, "docs_seen": seen, "docs_new": new, "docs_failed": 0}
+
+
+def test_orchestrator_runs_do_not_hide_a_failing_crawler(clean_db, tmp_path, monkeypatch):
+    # data-orchestrator writes `corpus` on its runs too. Three nights of a
+    # truncated ECB crawl that saw nothing, then one RAG run over 500 ECB
+    # documents: the series used to read "last run ok, not truncated, 500 new".
+    _setup(monkeypatch, clean_db, tmp_path, [make_entry(bank_code="ecb", doc_type="A1")])
+    _plant_runs(clean_db, [_run_row(f"crawl-{i}", i, "degraded", [_src("ecb", 0, 0, fetch=4, truncated=True)])
+                           for i in (3, 2, 1)])
+    query = "SELECT * FROM source_health"
+    crawler_only = fetch_all(clean_db, query)
+    assert _health(clean_db) == [
+        ("ecb", "A1", 3, 3, 3, 3, 0, 0, 12, 3, 0.0, "degraded", True, 12)]
+
+    _plant_runs(clean_db, [_run_row("rag-1", 0, "ok", [_rag_src("ecb", 500, 500)], tool="data-orchestrator")])
+    assert fetch_all(clean_db, query) == crawler_only
+    assert fetch_all(clean_db, "SELECT last_run_id FROM source_health") == [("crawl-1",)]
+    # The base view still has every tool's runs: it is not a health view.
+    assert fetch_all(clean_db, "SELECT count(*) FROM runs_sources") == [(4,)]
+
+
+def test_a_source_only_the_orchestrator_ran_on_is_not_missing_a_cadence(clean_db, tmp_path, monkeypatch):
+    # A company RAG run put (company, sec) in the view, where empty is healthy.
+    _setup(monkeypatch, clean_db, tmp_path, [make_entry(bank_code="ecb", doc_type="A1")])
+    _plant_runs(clean_db, [
+        _run_row("rag-1", 0, "ok", [_rag_src("sec", 500, 500)], corpus="company", tool="data-orchestrator"),
+        # gb: crawled two days ago, embedded today. Listed, dated by the crawl.
+        _run_row("rag-2", 0, "ok", [_rag_src("gb", 5, 5)], tool="data-orchestrator"),
+        _run_row("crawl-1", 2, "ok", [_src("gb", 5, 5)])])
+    rows = fetch_all(clean_db, "SELECT corpus, source_code, last_run_at FROM sources_without_cadence")
+    assert rows == [("central-bank", "gb", NOW - timedelta(days=2))]
 
 
 def test_last_run_tie_is_broken_by_run_id(clean_db, tmp_path, monkeypatch):

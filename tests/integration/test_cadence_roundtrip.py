@@ -76,13 +76,17 @@ def test_empty_snapshot_leaves_table_untouched(clean_cadence, tmp_path):
 
 
 def test_failed_replace_rolls_back_to_previous_snapshot(
-    clean_cadence, tmp_path
+    clean_cadence, tmp_path, monkeypatch
 ):
+    import ingest_cadence
+
     write_cadence(tmp_path, [make_entry()])
     run_cadence(clean_cadence, tmp_path)
 
     # A row with a malformed date makes the INSERT raise AFTER the DELETE
-    # already ran — the rollback must restore the previous snapshot.
+    # already ran — the rollback must restore the previous snapshot. The line
+    # check that now skips such a row is switched off to reach the INSERT.
+    monkeypatch.setattr(ingest_cadence, "_date_field_error", lambda obj: None)
     write_cadence(
         tmp_path,
         [make_entry(bank_code="fr", last="not-a-date")],

@@ -29,6 +29,10 @@ purpose — the two names mean the same thing ("evaluate as of this date"), and 
 card on that dashboard has an `{{as_of}}` tag — so this is not a mis-wiring to
 "fix".
 
+The `collection` filter drives **Q4** on dashboard 2 and **R2** on dashboard 3. Each corpus has
+its own collection: when you change the corpus, change the collection too. C4 reads the same tag,
+but dashboard 1 has no such filter: change the collection there by opening the card itself.
+
 ## Conventions
 
 - **SQL** is Metabase native SQL: `{{tag}}` is a simple variable (Text / Number /
@@ -38,7 +42,7 @@ card on that dashboard has an `{{as_of}}` tag — so this is not a mis-wiring to
 - A tag substituted **outside** a `[[ ]]` block is `required` with a `default`, so
   the card always runs; a tag that only ever appears **inside** one is optional with
   `default: null`. `{{corpus}}` defaults to `central-bank`, `{{collection}}` to
-  `cb_corpus_v2`.
+  `central-bank-e5b-v1`, the collection `data-orchestrator` writes for that corpus.
 - Every card reading `documents` carries `d.deleted_at IS NULL` (C0 carries it per
   `FILTER` clause, because reporting the soft-deleted count is its job).
 - A document is `(corpus, doc_id)`: a card joining `rag_ingestions` to `documents`

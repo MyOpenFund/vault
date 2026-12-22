@@ -15,9 +15,10 @@ Guards: a missing file is a no-op (normal on deployments without a cadence
 producer); an existing file yielding zero valid rows does NOT replace the
 table (an implausible mass disappearance is treated as a torn input, not
 truth — same philosophy as ingest.py's sweep guard). A line Postgres could
-not store (not an object, NUL, lone surrogate, NaN/Infinity, a non-numeric or
-out-of-range INTEGER field) is skipped with a warning and counted, so it
-cannot fail the run.
+not store (a byte that is not UTF-8, not an object, NUL, lone surrogate,
+NaN/Infinity, a non-numeric or out-of-range INTEGER field, a date that is not
+a real YYYY-MM-DD, a non-text code or status, a key too long to index) is
+skipped with a warning and counted, so it cannot fail the run.
 
 The watchdog's private state file (cadence_state.jsonl) never enters the
 vault; ingest.py excludes both basenames from the documents manifest scan.
@@ -26,10 +27,14 @@ vault; ingest.py excludes both basenames from the documents manifest scan.
 import json
 import logging
 import os
+import re
+from datetime import date
 
 from psycopg2.extras import execute_values
 
-from common import INT4_MAX, INT4_MIN, resolve_corpus, unstorable_reason
+from common import (
+    INT4_MAX, INT4_MIN, oversized_key_reason, resolve_corpus, unstorable_reason,
+)
 
 log = logging.getLogger("ingest_cadence")
 
@@ -76,6 +81,42 @@ def _integer_field_error(obj):
     return None
 
 
+# Fields stored in TEXT columns, type-checked as the discovery-error trail's
+# are (ingest_discovery_errors.STRING_FIELDS): an object there cannot be adapted.
+TEXT_FIELDS = ("bank_code", "source_code", "doc_type", "status")
+
+# Fields stored in DATE columns, YYYY-MM-DD in the producer contract. Postgres
+# fails the batch on an impossible date, and stores one for "yesterday".
+DATE_FIELDS = ("last", "next_expected")
+ISO_DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}", re.ASCII)
+
+
+def _text_field_error(obj):
+    for field in TEXT_FIELDS:
+        value = obj.get(field)
+        if value is not None and not isinstance(value, str):
+            return f"{field} must be a string or null, got {type(value).__name__}"
+    return None
+
+
+def _is_date(value):
+    if not isinstance(value, str) or not ISO_DATE_RE.fullmatch(value):
+        return False
+    try:
+        date.fromisoformat(value)
+    except ValueError:
+        return False
+    return True
+
+
+def _date_field_error(obj):
+    for field in DATE_FIELDS:
+        value = obj.get(field)
+        if value is not None and value != "" and not _is_date(value):
+            return f"{field} must be null or a YYYY-MM-DD date"
+    return None
+
+
 def _count(counters, key):
     if counters is not None:
         counters[key] = counters.get(key, 0) + 1
@@ -105,7 +146,10 @@ def parse_cadence_line(line, source_file, line_num, run_ts, default_corpus, coun
         log.warning(f"Skipping non-object line ({source_file}:{line_num})")
         _count(counters, "invalid_lines")
         return None
-    reason = unstorable_reason(obj) or _integer_field_error(obj)
+    reason = (unstorable_reason(obj) or _text_field_error(obj)
+              or _date_field_error(obj) or _integer_field_error(obj)
+              or oversized_key_reason(obj.get("source_code") or obj.get("bank_code"),
+                                      obj.get("doc_type")))
     if reason:
         log.warning(f"Skipping line ({source_file}:{line_num}): {reason}")
         _count(counters, "invalid_lines")
@@ -155,7 +199,9 @@ def load_cadence_rows(path, run_ts, default_corpus):
     """Parse every line of a cadence snapshot file into insert-ready rows."""
     rows = []
     counters = {"corpus_conflict": 0, "invalid_lines": 0}
-    with open(path, "r", encoding="utf-8") as f:
+    # surrogateescape: a byte that is not UTF-8 costs its own line instead of
+    # failing the read (see ingest_runs.load_run_rows).
+    with open(path, "r", encoding="utf-8", errors="surrogateescape") as f:
         for i, line in enumerate(f, start=1):
             row = parse_cadence_line(line, path, i, run_ts, default_corpus, counters)
             if row:

@@ -477,9 +477,10 @@ CREATE TABLE IF NOT EXISTS runs (
 CREATE INDEX IF NOT EXISTS idx_runs_tool_finished ON runs(tool, finished_at);
 
 -- Corpus attribution (2026-09-04). Producers writing runs.jsonl into a
--- corpus's data/ get the ingesting service's CORPUS; the data-orchestrator
--- is corpus-agnostic and leaves it NULL. Rows ingested before the column
--- existed carried `corpus` inside extra (unknown-field rule): backfilled.
+-- corpus's data/ get the ingesting service's CORPUS; data-orchestrator writes
+-- the corpus each run worked on (NULL on its older rows). Rows ingested before
+-- the column existed carried `corpus` inside extra (unknown-field rule):
+-- backfilled.
 ALTER TABLE runs ADD COLUMN IF NOT EXISTS corpus TEXT;
 -- The type guard matters: `extra ->> 'corpus'` renders a JSON number or
 -- object as text, so an unguarded backfill would promote `{"corpus": 42}`
@@ -634,19 +635,24 @@ WHERE d.deleted_at IS NULL
   AND NOT EXISTS (SELECT 1 FROM rag_ingestions r
                    WHERE r.corpus = d.corpus AND r.doc_id = d.doc_id);
 
--- Sources that produce runs but have no cadence expectation. Empty is
+-- Sources that are crawled but have no cadence expectation. Empty is
 -- healthy; a non-empty result means source_health cannot see part of the
--- pipeline (it is built FROM cadence).
+-- pipeline (it is built FROM cadence). data-orchestrator runs are left out:
+-- they read documents already in the vault, they do not crawl a source.
 CREATE VIEW sources_without_cadence AS
 SELECT rs.corpus, rs.source_code, max(rs.finished_at) AS last_run_at
 FROM runs_sources rs
 WHERE rs.corpus IS NOT NULL
+  AND rs.tool <> 'data-orchestrator'
   AND NOT EXISTS (SELECT 1 FROM cadence c
                    WHERE c.corpus = rs.corpus AND c.source_code = rs.source_code)
 GROUP BY 1, 2;
 
--- Expected (cadence) x observed (runs) per series.
+-- Expected (cadence) x observed (crawler runs) per series.
 -- Grain: (corpus, source_code, doc_type) -- the cadence grain.
+-- data-orchestrator runs are left out of every run subquery: one RAG run over
+-- a source's documents would otherwise read as a healthy crawl of that source
+-- and hide a failing one.
 -- Every source_* column is SOURCE-grain (runs.sources carries no doc_type)
 -- and is therefore repeated identically across a source's doc_type rows.
 -- last_run_outcome is RUN-grain: a run is degraded if ANY source failed.
@@ -669,6 +675,7 @@ WITH obs_7d AS (
            sum(bad_content)                                           AS bad_content_7d
     FROM runs_sources
     WHERE finished_at >= now() - interval '7 days'
+      AND tool <> 'data-orchestrator'
     GROUP BY 1, 2
 ),
 base_90d AS (
@@ -677,6 +684,7 @@ base_90d AS (
                AS docs_new_median_per_run_90d
     FROM runs_sources
     WHERE finished_at >= now() - interval '90 days'
+      AND tool <> 'data-orchestrator'
     GROUP BY 1, 2
 ),
 last_run AS (
@@ -684,6 +692,7 @@ last_run AS (
            corpus, source_code, run_id, finished_at, outcome, truncated, bad_content
     FROM runs_sources
     WHERE finished_at IS NOT NULL
+      AND tool <> 'data-orchestrator'
     ORDER BY corpus, source_code, finished_at DESC, run_id DESC
 ),
 open_errors AS (

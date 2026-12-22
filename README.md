@@ -91,7 +91,7 @@ specification`, writing nothing.
 
 ### Table `cadence`
 
-Publication-cadence report, one row per `(corpus, source_code, doc_type)` series — the corpus producer's `data/cadence.jsonl` snapshot (a frozen 9-field contract) ingested by the service with full-replace semantics, scoped to the service's corpus. An empty snapshot never replaces existing rows (torn-input guard). `cadence_state.jsonl` is the producer's private state and is excluded from all vault ingestion, as is `cadence.jsonl` itself from the documents manifest scan. A snapshot line carrying a `corpus` field that contradicts the service's `CORPUS` is skipped with a WARNING (same rule as manifest lines): a foreign corpus's `cadence.jsonl` mounted by mistake is never relabeled as this one's, and a snapshot made only of such lines leaves the table untouched.
+Publication-cadence report, one row per `(corpus, source_code, doc_type)` series — the corpus producer's `data/cadence.jsonl` snapshot (a frozen 9-field contract) ingested by the service with full-replace semantics, scoped to the service's corpus. An empty snapshot never replaces existing rows (torn-input guard). `cadence_state.jsonl` is the producer's private state and is excluded from all vault ingestion, as is `cadence.jsonl` itself from the documents manifest scan. A snapshot line carrying a `corpus` field that contradicts the service's `CORPUS` is skipped with a WARNING (same rule as manifest lines): a foreign corpus's `cadence.jsonl` mounted by mistake is never relabeled as this one's, and a snapshot made only of such lines leaves the table untouched. A line that cannot be stored (bytes that are not UTF-8, a date that is not a real `YYYY-MM-DD`, a code or status that is not text, a number out of range) is skipped with a WARNING and counted, and its series is missing from the table until a snapshot holds a valid line for it. A repeated series is different: it stops the run and the previous snapshot stays.
 
 ### Table `runs`
 
@@ -101,14 +101,18 @@ runs.corpus IS NULL` — no stored column is ever rewritten, so producer-side
 file rotation is always safe; a stored row's `corpus` is rewritten only when
 it is NULL, a one-time repair of the rows ingested before the column
 existed). A `run_id` repeated
-inside one file keeps its first occurrence. Columns: `run_id` (PK), `tool`, `command`, `started_at`,
+inside one file keeps its first occurrence, and a line that cannot be stored
+(bytes that are not UTF-8, an impossible timestamp, …) is skipped with a
+WARNING and counted. Columns: `run_id` (PK), `tool`, `command`, `started_at`,
 `finished_at`, `outcome` (`ok` | `degraded` | `failed`), `exit_code`,
 `totals` (JSONB), `sources` (JSONB array of per-source stats incl. the
 `truncated` flag), `corpus`, `extra`. `corpus` is the ingesting service's
 `CORPUS` for rows arriving through `runs.jsonl` (a line carrying a
-contradicting `corpus` is rejected, not guessed); the corpus-agnostic
-`data-orchestrator` leaves it NULL. `source_health` only sees runs with a
-corpus.
+contradicting `corpus` is rejected, not guessed); `data-orchestrator` writes
+the corpus each run worked on (NULL on its older rows). `source_health` and
+`sources_without_cadence` only see runs with a corpus, and leave out every
+`data-orchestrator` run: it reads documents already in the vault, so it says
+nothing about the crawl of their source. `runs_sources` keeps every tool.
 
 Producers: `central-bank-corpus` appends `data/runs.jsonl` (ingested by this
 service, same handoff as `cadence.jsonl`); `data-orchestrator` writes rows
@@ -131,8 +135,8 @@ Dropped and recreated by the DDL train whenever it runs (see [Schema migrations]
 | `runs_sources` | one row per (run, source) | the base for every runs-shaped question; no time window; defensive casts (garbage, negative or out-of-range counters — more than 9 digits — → NULL, non-boolean `truncated` → FALSE, non-array `error_samples` → `[]`, non-array `sources` → no rows); `bad_content` is NULL when the producer did not report it |
 | `rag_backlog` | (document, collection) | documents missing from each collection seen in `rag_ingestions` — the campaign resume query. **Empty when `rag_ingestions` has no rows** |
 | `rag_backlog_any` | document | live documents in no collection at all — correct on a fresh deployment |
-| `source_health` | (corpus, source_code, doc_type) | expected (cadence) × observed (runs) per series |
-| `sources_without_cadence` | (corpus, source_code) | sources that run but have no cadence row; empty is healthy |
+| `source_health` | (corpus, source_code, doc_type) | expected (cadence) × observed (crawler runs) per series |
+| `sources_without_cadence` | (corpus, source_code) | sources that are crawled but have no cadence row; empty is healthy |
 
 A `runs.sources` element with a NULL `source_code` surfaces in `sources_without_cadence` as a `(corpus, NULL)` row — deliberately loud rather than silently dropped.
 
@@ -141,7 +145,7 @@ Consumer contract:
 1. Lookups into `documents.extra` use `@>` containment (`extra @> '{"entity_key": "e42"}'`), not `->>` equality — only the former uses `idx_documents_extra_gin`.
 2. Any `doc_type` query carries `corpus`: `doc_type` is free text and collides across corpora.
 3. `source_*` columns of `source_health` are source-grain (`runs.sources` has no `doc_type`) and repeat identically across a source's doc_type rows.
-4. `last_run_outcome` is run-grain (a run is degraded if any source failed); source-grain health is `source_truncated_runs_7d`, `source_fetch_errors_7d`, `source_zero_yield_runs_7d`. The `last_run_*` columns come from the run with the latest `finished_at` for that source, ties broken by `run_id`.
+4. `last_run_outcome` is run-grain (a run is degraded if any source failed); source-grain health is `source_truncated_runs_7d`, `source_fetch_errors_7d`, `source_zero_yield_runs_7d`. The `last_run_*` columns come from the crawler run with the latest `finished_at` for that source, ties broken by `run_id`.
 5. Pair every backlog card with a live-document count: backlog 0 with documents 0 means "no data", not "done".
 6. `discovery_errors.last_seen_at` is ingestion time while `seen_at_is_ingestion_time` is TRUE.
 7. The 7-day / 90-day windows of `source_health` are choices, named in the columns; use `runs_sources` for any other window. No anomaly threshold lives in a view — the detector owns it as a documented config value.
@@ -208,6 +212,20 @@ with `VAULT_DDL_FORCE=1`. Two services on different code versions against the sa
 (e.g. two corpora deployed at different times) see different fingerprints and re-run the train
 alternately, each time the other one has recorded its own — the nightly lock convoy comes back
 until both run the same tree.
+
+### Migration (2026-12 health views and RAG cards)
+
+No table, no `.env` change, nothing to backfill.
+
+- **Views**: `source_health` and `sources_without_cadence` no longer count `data-orchestrator`
+  runs, past ones included: a bank whose last run was a RAG run shows its last crawl again, and
+  its `source_*` counts can drop. The train's text changed, so **the first ingestion run after
+  deploying re-runs the DDL train once** (views only: dropped and recreated, grants re-issued),
+  under the usual bounded lock wait (see [Schema migrations](#schema-migrations)). Later runs
+  skip it.
+- **Cards**: C4, Q4 and R2 read the collection `central-bank-e5b-v1` by default (it was
+  `cb_corpus_v2`), and *Coverage & QC* gains a Collection filter that drives Q4. After merging,
+  re-apply the cards: `python metabase/apply.py`.
 
 ### Migration (2026-11 documents contract transition cleanup)
 
