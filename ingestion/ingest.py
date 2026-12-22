@@ -116,6 +116,7 @@ CREATE_TABLE_SQL = """
 -- depending on a view must fail loudly, not vanish. Rule: nothing outside the
 -- train may depend on these views (Metabase and the agent reference them by
 -- name at query time, which is fine).
+DROP VIEW IF EXISTS rag_stale;
 DROP VIEW IF EXISTS source_health;
 DROP VIEW IF EXISTS sources_without_cadence;
 DROP VIEW IF EXISTS rag_backlog_any;
@@ -126,7 +127,7 @@ DROP VIEW IF EXISTS runs_sources;
 -- doc_id is unique within its corpus only. A database created before the
 -- contract had UNIQUE (doc_id); the identity block below moves it.
 CREATE TABLE IF NOT EXISTS documents (
-    id SERIAL PRIMARY KEY,
+    id BIGSERIAL PRIMARY KEY,
     doc_id TEXT NOT NULL,
     corpus TEXT NOT NULL,
     source_code TEXT,
@@ -152,6 +153,26 @@ CREATE TABLE IF NOT EXISTS documents (
     extra JSONB,
     CONSTRAINT documents_corpus_doc_id_key UNIQUE (corpus, doc_id)
 );
+
+-- documents.id was SERIAL (int4) until 2026-12: ON CONFLICT DO UPDATE draws a
+-- sequence value for every offered row, so each nightly pass burns one id per
+-- document whether it changed or not (deep review 2026-12-03 I1). Widened in
+-- place, once: the column is rewritten under the train's ACCESS EXCLUSIVE lock
+-- (seconds for a few hundred thousand rows), ids already given are kept, and
+-- the sequence continues from where it was. A no-op once bigint.
+DO $$
+DECLARE seq text := pg_get_serial_sequence('documents', 'id');
+BEGIN
+    IF (SELECT data_type FROM information_schema.columns
+         WHERE table_schema = current_schema() AND table_name = 'documents'
+           AND column_name = 'id') = 'integer' THEN
+        ALTER TABLE documents ALTER COLUMN id TYPE bigint;
+    END IF;
+    IF seq IS NOT NULL AND (SELECT seqtypid FROM pg_sequence
+                             WHERE seqrelid = seq::regclass) <> 'bigint'::regtype THEN
+        EXECUTE format('ALTER SEQUENCE %s AS bigint', seq);
+    END IF;
+END $$;
 
 -- Upgrade path for databases created before deletion tracking existed.
 ALTER TABLE documents ADD COLUMN IF NOT EXISTS last_seen_at TIMESTAMPTZ;
@@ -331,6 +352,7 @@ CREATE TABLE IF NOT EXISTS rag_ingestions (
     embedding_version TEXT,
     chunk_count       INTEGER NOT NULL,
     ingested_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+    source_sha256     TEXT,
     CONSTRAINT rag_ingestions_pkey PRIMARY KEY (corpus, doc_id, collection),
     CONSTRAINT rag_ingestions_corpus_doc_id_fkey FOREIGN KEY (corpus, doc_id)
         REFERENCES documents (corpus, doc_id)
@@ -416,6 +438,11 @@ END $$;
 -- ON CONFLICT (doc_id, collection) worked until its update. Every writer now
 -- uses (corpus, doc_id, collection): the index goes (a no-op once gone).
 DROP INDEX IF EXISTS rag_ingestions_doc_collection_transition;
+
+-- The sha256 of the file the RAG embedded (documents.sha256 at that time),
+-- written by data-orchestrator; NULL on rows written before it did (unknown,
+-- not stale). Read by rag_stale.
+ALTER TABLE rag_ingestions ADD COLUMN IF NOT EXISTS source_sha256 TEXT;
 
 CREATE INDEX IF NOT EXISTS idx_documents_doc_id ON documents (doc_id);
 -- Documents about one company (contract: entity = the company the document is about).
@@ -635,6 +662,27 @@ WHERE d.deleted_at IS NULL
   AND NOT EXISTS (SELECT 1 FROM rag_ingestions r
                    WHERE r.corpus = d.corpus AND r.doc_id = d.doc_id);
 
+-- RAG rows whose embedded chunks no longer match the vault (deep review I3):
+-- reason 'deleted' when the document is tombstoned, 'content_changed' when
+-- its sha256 differs from the one the RAG embedded. A row with no
+-- source_sha256 (embedded before the RAG wrote it) or a document with no
+-- sha256 is unknown, not stale, and is left out. Empty is healthy.
+CREATE VIEW rag_stale AS
+SELECT r.collection, r.corpus, r.source_code, r.doc_id,
+       CASE WHEN d.deleted_at IS NOT NULL THEN 'deleted'
+            ELSE 'content_changed' END              AS reason,
+       r.source_sha256                              AS embedded_sha256,
+       d.sha256                                     AS current_sha256,
+       r.embedding_model, r.embedding_version,
+       r.ingested_at,
+       d.updated_at                                 AS document_updated_at,
+       d.deleted_at                                 AS document_deleted_at
+FROM rag_ingestions r
+JOIN documents d ON d.corpus = r.corpus AND d.doc_id = r.doc_id
+WHERE d.deleted_at IS NOT NULL
+   OR (r.source_sha256 IS NOT NULL AND d.sha256 IS NOT NULL
+       AND d.sha256 <> r.source_sha256);
+
 -- Sources that are crawled but have no cadence expectation. Empty is
 -- healthy; a non-empty result means source_health cannot see part of the
 -- pipeline (it is built FROM cadence). data-orchestrator runs are left out:
@@ -788,7 +836,28 @@ ON CONFLICT (corpus, doc_id) DO UPDATE SET
     entity_scheme = EXCLUDED.entity_scheme,
     entity_value = EXCLUDED.entity_value,
     extra = EXCLUDED.extra,
-    updated_at = EXCLUDED.updated_at,
+    -- updated_at is when the row's content last changed (deep review I2), not
+    -- the last run that offered it: last_seen_at is that. A tombstoned row
+    -- coming back counts as a change. Every right-hand side reads the row as
+    -- it was before this statement, so the comparison sees the old values.
+    updated_at = CASE
+        WHEN documents.deleted_at IS NOT NULL
+          OR (documents.source_code, documents.doc_type, documents.title,
+              documents.date, documents.year, documents.date_precision,
+              documents.date_kind, documents.language, documents.provenance,
+              documents.document_url, documents.source_url, documents.mime_type,
+              documents.sha256, documents.local_path, documents.entity_scheme,
+              documents.entity_value, documents.extra)
+             IS DISTINCT FROM
+             (EXCLUDED.source_code, EXCLUDED.doc_type, EXCLUDED.title,
+              EXCLUDED.date, EXCLUDED.year, EXCLUDED.date_precision,
+              EXCLUDED.date_kind, EXCLUDED.language, EXCLUDED.provenance,
+              EXCLUDED.document_url, EXCLUDED.source_url, EXCLUDED.mime_type,
+              EXCLUDED.sha256, EXCLUDED.local_path, EXCLUDED.entity_scheme,
+              EXCLUDED.entity_value, EXCLUDED.extra)
+        THEN EXCLUDED.updated_at
+        ELSE documents.updated_at
+    END,
     -- never rewind: a slower run carrying an older run timestamp must not make a live row look stale to a newer run's sweep (vault #3)
     last_seen_at = GREATEST(documents.last_seen_at, EXCLUDED.last_seen_at),
     deleted_at = NULL;

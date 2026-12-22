@@ -24,7 +24,7 @@ EXPECTED_INDEXES = {
 
 EXPECTED_VIEWS = {
     "runs_sources", "rag_backlog", "rag_backlog_any",
-    "sources_without_cadence", "source_health",
+    "sources_without_cadence", "source_health", "rag_stale",
 }
 
 

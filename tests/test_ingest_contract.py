@@ -61,8 +61,15 @@ def test_upsert_columns_are_the_contract_columns_then_the_stamps():
 def test_upsert_conflicts_on_corpus_and_doc_id():
     assert "ON CONFLICT (corpus, doc_id) DO UPDATE SET" in UPSERT_SQL
     set_clause = UPSERT_SQL.split("DO UPDATE SET", 1)[1]
-    for name in COLUMNS[2:] + ("extra", "updated_at"):
+    for name in COLUMNS[2:] + ("extra",):
         assert f"{name} = EXCLUDED.{name}" in set_clause
+    # updated_at is the content date: the run's stamp only when a content
+    # column differs from the stored row (or the row comes back), else kept.
+    updated = set_clause.split("updated_at = CASE", 1)[1].split("END,", 1)[0]
+    for name in COLUMNS[2:] + ("extra",):
+        assert f"documents.{name}" in updated and f"EXCLUDED.{name}" in updated, name
+    assert "documents.deleted_at IS NOT NULL" in updated
+    assert "THEN EXCLUDED.updated_at" in updated and "ELSE documents.updated_at" in updated
     assert "doc_id = EXCLUDED" not in set_clause and "corpus = EXCLUDED" not in set_clause
 
 
