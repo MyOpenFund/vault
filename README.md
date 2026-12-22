@@ -211,14 +211,19 @@ with `VAULT_DDL_FORCE=1`. Two services on different code versions against the sa
 alternately, each time the other one has recorded its own — the nightly lock convoy comes back
 until both run the same tree.
 
-### Migration (2026-12 crawler runs only)
+### Migration (2026-12 health views and RAG cards)
 
-No table, no `.env` change, nothing to backfill. `source_health` and `sources_without_cadence` no
-longer count `data-orchestrator` runs, past ones included: a bank whose last run was a RAG run
-shows its last crawl again, and its `source_*` counts can drop. The train's text changed, so **the
-first ingestion run after deploying re-runs the DDL train once** (views only: dropped and
-recreated, grants re-issued), under the usual bounded lock wait (see
-[Schema migrations](#schema-migrations)). Later runs skip it.
+No table, no `.env` change, nothing to backfill.
+
+- **Views**: `source_health` and `sources_without_cadence` no longer count `data-orchestrator`
+  runs, past ones included: a bank whose last run was a RAG run shows its last crawl again, and
+  its `source_*` counts can drop. The train's text changed, so **the first ingestion run after
+  deploying re-runs the DDL train once** (views only: dropped and recreated, grants re-issued),
+  under the usual bounded lock wait (see [Schema migrations](#schema-migrations)). Later runs
+  skip it.
+- **Cards**: C4, Q4 and R2 read the collection `central-bank-e5b-v1` by default (it was
+  `cb_corpus_v2`), and *Coverage & QC* gains a Collection filter that drives Q4. After merging,
+  re-apply the cards: `python metabase/apply.py`.
 
 ### Migration (2026-11 documents contract transition cleanup)
 

@@ -185,12 +185,12 @@ def seeded_db(pg_url, tmp_path_factory):
     # rows are written by their own ingestion service; inserted directly here).
     _exec(pg_url, COMPANY_DOC_SQL, ("us-a1-2020",))
     _exec(pg_url, UPSERT_RAG_SQL,
-          ("us-a1-2020", "cb_corpus_v2", "company", "sec",
+          ("us-a1-2020", "central-bank-e5b-v1", "company", "sec",
            "intfloat/multilingual-e5-base", "v1", 7))
 
     # data-orchestrator's writes, which the vault's ingester never makes.
     _exec(pg_url, UPSERT_RAG_SQL,
-          ("us-a1-2019", "cb_corpus_v2", "central-bank", "us",
+          ("us-a1-2019", "central-bank-e5b-v1", "central-bank", "us",
            "intfloat/multilingual-e5-base", "v1", 42))
     _exec(pg_url, PROBE_DOC_SQL, (True, 17, "us-a1-2019"))
     _exec(pg_url, PROBE_DOC_SQL, (False, 3, "us-a1-2020"))

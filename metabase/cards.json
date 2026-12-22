@@ -177,7 +177,7 @@
       "collection": {
         "type": "text",
         "required": true,
-        "default": "cb_corpus_v2",
+        "default": "central-bank-e5b-v1",
         "display_name": "Collection"
       },
       "rag_state": {
@@ -389,7 +389,7 @@
       "collection": {
         "type": "text",
         "required": true,
-        "default": "cb_corpus_v2",
+        "default": "central-bank-e5b-v1",
         "display_name": "Collection"
       },
       "bank": {
@@ -508,7 +508,7 @@
       "collection": {
         "type": "text",
         "required": true,
-        "default": "cb_corpus_v2",
+        "default": "central-bank-e5b-v1",
         "display_name": "Collection"
       },
       "bank": {

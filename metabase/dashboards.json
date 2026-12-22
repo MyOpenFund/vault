@@ -137,6 +137,12 @@
         "name": "As of",
         "type": "date/single",
         "default": null
+      },
+      {
+        "slug": "collection",
+        "name": "Collection",
+        "type": "string/=",
+        "default": "central-bank-e5b-v1"
       }
     ],
     "cards": [
@@ -183,7 +189,8 @@
         "size_y": 8,
         "mappings": {
           "corpus": "corpus",
-          "bank": "bank"
+          "bank": "bank",
+          "collection": "collection"
         }
       },
       {
@@ -232,7 +239,7 @@
         "slug": "collection",
         "name": "Collection",
         "type": "string/=",
-        "default": "cb_corpus_v2"
+        "default": "central-bank-e5b-v1"
       },
       {
         "slug": "lookback_days",
