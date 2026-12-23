@@ -29,3 +29,7 @@ unreleased version waits for this package's release before the consumer's PR mer
 
 Full reference: the "Read queries" section of the
 [vault README](https://github.com/MyOpenFund/vault#read-queries-vault-query).
+
+Public surface: [`docs/PUBLIC_API.md`](https://github.com/MyOpenFund/vault/blob/master/query/docs/PUBLIC_API.md)
+lists what other code may import and what stays stable within 0.x; a contract test in the vault
+repo fails when it changes.
