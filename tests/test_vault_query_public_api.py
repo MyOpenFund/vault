@@ -4,7 +4,8 @@ myopenfund-mcp fails here.
 
 ``PUBLIC`` holds ``(module, name, calls)``: each call is the number of positional arguments and
 the keyword names a consumer passes at its call sites (the vault API: ``api/main.py``,
-``api/db.py`` and its tests; myopenfund-mcp ``d38ff3f``: ``src/myopenfund_mcp/vault/reader.py``),
+``api/db.py`` and its tests; myopenfund-mcp ``d38ff3f``: ``src/myopenfund_mcp/vault/reader.py``
+and, for ``RUN_COLUMNS``, its tests),
 the caller's connection counted as the first positional argument. None marks a name the
 consumers only import (a constant, an exception). Where a name is called in several ways, each
 call is listed."""
@@ -49,6 +50,7 @@ PUBLIC = [
     ("vault_query", "FILTERABLE_FIELDS", None),
     ("vault_query", "SORTABLE_FIELDS", None),
     ("vault_query", "GROUPABLE_FIELDS", None),
+    ("vault_query.health", "RUN_COLUMNS", None),                 # MCP tests
     ("vault_query.filters", "check_text", [call(2)]),
     ("vault_query.filters", "FILTERABLE_FIELDS", None),
     ("vault_query.filters", "SORTABLE_FIELDS", None),
@@ -81,6 +83,16 @@ def test_the_two_exceptions_keep_their_hierarchy():
     # Both consumers catch InvalidQuery; the MCP relies on DocTypeNeedsCorpus being one.
     assert issubclass(vault_query.InvalidQuery, ValueError)
     assert issubclass(vault_query.DocTypeNeedsCorpus, vault_query.InvalidQuery)
+
+
+def test_the_column_constants_keep_their_types():
+    # The MCP unpacks SEARCH_COLUMNS into a tuple, compares it as one, and tests subsets of
+    # ALL_COLUMNS; its tests read RUN_COLUMNS the same way.
+    from vault_query import health
+    assert isinstance(vault_query.SEARCH_COLUMNS, tuple)
+    assert isinstance(vault_query.ALL_COLUMNS, frozenset)
+    assert isinstance(health.RUN_COLUMNS, tuple) and "bad_content" in health.RUN_COLUMNS
+    assert set(vault_query.SEARCH_COLUMNS) <= vault_query.ALL_COLUMNS
 
 
 def test_the_filters_names_are_the_top_level_objects():
